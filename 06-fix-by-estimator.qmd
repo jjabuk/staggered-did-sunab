@@ -1,0 +1,154 @@
+---
+title: "Closing it with the estimator"
+subtitle: "Sun and Abraham, interaction-weighted"
+---
+
+```{r}
+#| label: setup
+#| include: false
+source("R/_common.R")
+set.seed(42)
+d <- panel()
+
+COHORT_BIN <- 6L      # cohorts binned to half-years
+CTRL_SHARE <- 0.10    # keep one control account in ten
+WIN <- c(-8L, 12L)    # relative periods estimated
+```
+
+> **Chapter question:** what does the estimator do that the sample construction does not?
+
+[Chapter 5](05-fix-by-construction.qmd) removed every forbidden comparison and left two things
+open: how to weight forty-six cohort estimates, and how to put a standard error on the result.
+Sun and Abraham's estimator handles both inside one regression.
+
+## What it does
+
+Three steps.
+
+1. **Estimate an effect for every (cohort, relative period) pair separately.** Not one
+   coefficient per relative period, but one per cohort per relative period. Cohorts never touch
+   each other.
+2. **Use only clean controls.** Never-treated accounts, or the not-yet-treated, depending on
+   what the panel offers. Here it is the never-treated.
+3. **Average across cohorts with explicit weights**, each cohort's share of the treated
+   population at that relative period.
+
+Step three is what [chapter 5](05-fix-by-construction.qmd) left to judgement. Here it is part
+of the estimator, and the standard errors account for it.
+
+```{r}
+#| echo: true
+# Three reductions, all forced by memory rather than by method. The next
+# chapter is about why, and what each one costs.
+d[, coh := fifelse(is.finite(cohort), ceiling(cohort / COHORT_BIN) * COHORT_BIN, Inf)]
+
+ctrl <- unique(d[treated == 0]$SK_ID_PREV)
+keep <- c(unique(d[treated == 1]$SK_ID_PREV),
+          sample(ctrl, round(length(ctrl) * CTRL_SHARE)))
+s <- d[SK_ID_PREV %in% keep]
+s <- s[is.infinite(coh) | (MONTHS_BALANCE - coh) %between% WIN]
+
+sa <- feols(dpd30 ~ sunab(coh, MONTHS_BALANCE, ref.p = -1) |
+              SK_ID_PREV + MONTHS_BALANCE,
+            data = s, cluster = ~SK_ID_PREV)
+
+att <- summary(sa, agg = "att")
+```
+
+```{r}
+#| label: prof
+#| include: false
+e <- data.table(term = names(coef(sa)), est = 100 * coef(sa), se = 100 * se(sa))
+e[, k := as.numeric(gsub(".*::(-?[0-9]+).*", "\\1", term))]
+e <- e[!is.na(k) & k %between% WIN][order(k)]
+e <- rbind(e[, .(k, est, se)], data.table(k = -1, est = 0, se = 0))[order(k)]
+att_est <- 100 * coef(att)[[1]]; att_se <- 100 * se(att)[[1]]
+```
+
+```{r}
+#| label: tbl-att
+#| tbl-cap: "The aggregated effect on the treated"
+data.table(
+  Quantity = c("Sun-Abraham ATT", "Standard error", "t", "Cohorts", "Accounts in the estimate"),
+  Value = c(paste(n1(att_est), "pp"), n0(att_se), n0(att_est / att_se, 2),
+            nk(uniqueN(s[treated == 1]$coh)), nk(uniqueN(s$SK_ID_PREV))))
+```
+
+```{r}
+#| label: fig-sa
+#| fig-cap: "The interaction-weighted event study."
+#| fig-height: 4.2
+ggplot(e, aes(k, est)) +
+  geom_hline(yintercept = 0, colour = "grey45", linewidth = 0.5) +
+  geom_vline(xintercept = 0.5, colour = pal$accent, linewidth = 0.6, linetype = "22") +
+  geom_ribbon(aes(ymin = est - 1.96 * se, ymax = est + 1.96 * se),
+              fill = pal$light, alpha = 0.8) +
+  geom_line(colour = pal$main, linewidth = 0.9) +
+  geom_point(data = e[k != -1], size = 2.3, colour = pal$main) +
+  geom_point(data = e[k == -1], size = 3.6, shape = 21, stroke = 1.2,
+             colour = pal$ink, fill = "white") +
+  scale_x_continuous(breaks = seq(WIN[1], WIN[2], 4)) +
+  scale_y_continuous(labels = label_number(accuracy = 0.05, suffix = " pp")) +
+  labs(title = "No cohort is ever a control for another",
+       subtitle = paste0("Sun and Abraham interaction-weighted estimates, ATT = ",
+                         n1(att_est), " pp"),
+       x = "Months from the limit increase", y = "Effect on 30+ day delinquency",
+       caption = "Shaded band: 95% interval, clustered on the account. Hollow point: the baseline.")
+```
+
+## Against everything before it
+
+```{r}
+#| label: fig-all
+#| fig-cap: "Every estimate this repository has produced."
+#| fig-height: 3.8
+all_est <- data.table(
+  what = c("1. as written",
+           "2. endpoints binned",
+           "5. cohort by cohort, size-weighted",
+           "6. Sun and Abraham"),
+  est = c(-0.3688, 0.0737, 0.1043, att_est))
+all_est[, what := factor(what, levels = rev(what))]
+all_est[, ok := fifelse(est < 0, "no", "yes")]
+
+ggplot(all_est, aes(est, what, colour = ok)) +
+  geom_vline(xintercept = 0, colour = "grey45", linewidth = 0.5) +
+  geom_point(size = 4) +
+  geom_text(aes(label = sprintf("%+.3f pp", est)), vjust = -1.4, size = 3.3,
+            fontface = "bold", colour = pal$ink, show.legend = FALSE) +
+  scale_colour_manual(values = c("yes" = pal$main, "no" = pal$accent), guide = "none") +
+  scale_x_continuous(expand = expansion(mult = 0.18),
+                     labels = label_number(accuracy = 0.1, suffix = " pp")) +
+  labs(title = "The last three agree; the first one does not",
+       subtitle = "Effect of a limit increase on 30+ day delinquency",
+       x = "Estimate", y = NULL,
+       caption = "Rows 2, 5 and 6 rest on progressively stronger arguments, not on different data.")
+```
+
+Chapters 2, 5 and 6 land within
+`r n0(max(all_est[est > 0]$est) - min(all_est[est > 0]$est), 3)` pp of each other. This is the
+usual outcome of doing the work, and rarely the one people expect: **the corrections did not
+overturn the finding, they earned it.**
+
+The naive specification was wrong by more than the effect itself. Everything after it argues
+about the third decimal place.
+
+::: {.callout-note}
+## What `sunab()` needs from you
+Two arguments and one convention.
+
+`sunab(cohort, period)` takes the cohort variable and the calendar period, and `ref.p = -1` sets
+the baseline. The never-treated must carry a cohort value **outside** the range of periods;
+`Inf` is the safe choice.
+
+A finite sentinel such as `9999` does not error. It produces relative periods of about −10,000
+for every never-treated observation, one distinct value per calendar month they appear in, and
+each becomes a column. This is one of three reasons the chapter runs on a reduced sample, and
+[the next one](07-memory.qmd) covers all three.
+:::
+
+```{r}
+#| output: asis
+#| echo: false
+source_note("06-fix-by-estimator.qmd")
+```

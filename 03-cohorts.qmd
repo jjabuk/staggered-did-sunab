@@ -1,0 +1,175 @@
+---
+title: "Accounts do not all start together"
+subtitle: "Sixty-seven cohorts, and the comparisons they imply"
+---
+
+```{r}
+#| label: setup
+#| include: false
+source("R/_common.R")
+d <- panel()
+
+co <- unique(d[treated == 1, .(SK_ID_PREV, cohort)])[, .(accounts = .N), by = cohort][order(cohort)]
+n_co <- nrow(co)
+```
+
+> **Chapter question:** who is actually being compared with whom when treatment timing varies?
+
+Everything so far has treated the `r nk(uniqueN(d[treated == 1]$SK_ID_PREV))` accounts as one
+group that had something done to it. They are not one group. They are
+`r n_co` groups, and the only thing separating them is *when*.
+
+## The cohorts
+
+```{r}
+#| echo: true
+# A cohort is the set of accounts whose limit was first raised in the same
+# calendar month. Never-treated accounts carry cohort = Inf and form none.
+cohorts <- unique(d[treated == 1, .(SK_ID_PREV, cohort)])[, .(accounts = .N), by = cohort]
+```
+
+```{r}
+#| label: tbl-cohorts
+#| tbl-cap: "The treated population, split by when the increase happened"
+data.table(
+  Quantity = c("Cohorts", "Event months covered", "Smallest cohort", "Median cohort",
+               "Largest cohort", "Share in the ten largest", "Never-treated accounts"),
+  Value = c(nk(n_co),
+            paste(min(co$cohort), "to", max(co$cohort)),
+            paste(nk(min(co$accounts)), "accounts"),
+            paste(nk(median(co$accounts)), "accounts"),
+            paste(nk(max(co$accounts)), "accounts"),
+            paste0(n0(100 * sum(head(sort(co$accounts, decreasing = TRUE), 10)) /
+                        sum(co$accounts), 1), "%"),
+            nk(uniqueN(d[treated == 0]$SK_ID_PREV))))
+```
+
+```{r}
+#| label: fig-cohorts
+#| fig-cap: "Every cohort, by when it was treated and how many accounts it holds."
+#| fig-height: 4.2
+ggplot(co, aes(cohort, accounts, size = accounts)) +
+  geom_segment(aes(xend = cohort, yend = 0), colour = pal$light, linewidth = 0.5) +
+  geom_point(colour = pal$main, alpha = 0.75) +
+  scale_size_continuous(range = c(1.5, 9), guide = "none") +
+  scale_y_continuous(labels = label_number(big.mark = " ")) +
+  labs(title = "Late cohorts are far larger than early ones",
+       subtitle = paste0(n_co, " cohorts, from month ", min(co$cohort), " to month ",
+                         max(co$cohort), ". Every one of them is a separate experiment."),
+       x = "Calendar month of the increase", y = "Accounts in the cohort",
+       caption = "Point size repeats the vertical position, to make the small cohorts visible.")
+```
+
+The spread matters. It is the reason the previous two chapters were only warm-ups.
+
+## What a two-way model does with that
+
+A two-way fixed effects regression looks like it compares treated against untreated. With one
+treatment date, it does. With `r n_co` of them it computes **every two-by-two comparison the
+data allows and averages them**.
+
+Two cohorts, treated in different months, offer three stretches of calendar time.
+
+```{r}
+#| label: fig-timelines
+#| fig-cap: "Two cohorts, and the periods a two-by-two comparison can be built from."
+#| fig-height: 3.8
+tl <- rbind(
+  data.table(grp = "cohort B, raised in month -20", x0 = -60, x1 = -20, state = "not yet raised"),
+  data.table(grp = "cohort B, raised in month -20", x0 = -20, x1 = -1,  state = "on a raised limit"),
+  data.table(grp = "cohort A, raised in month -40", x0 = -60, x1 = -40, state = "not yet raised"),
+  data.table(grp = "cohort A, raised in month -40", x0 = -40, x1 = -1,  state = "on a raised limit"))
+tl[, grp := factor(grp, levels = c("cohort B, raised in month -20",
+                                   "cohort A, raised in month -40"))]
+zones <- data.table(
+  x0 = c(-60, -40, -20), x1 = c(-40, -20, -1),
+  lab = c("both untreated", "A treated,\nB not yet", "both treated"))
+
+ggplot() +
+  geom_rect(data = zones, aes(xmin = x0, xmax = x1, ymin = 0.4, ymax = 2.6),
+            fill = c(NA, pal$light, pal$accent), alpha = 0.25) +
+  geom_segment(data = tl, aes(x = x0, xend = x1, y = grp, yend = grp, colour = state),
+               linewidth = 7) +
+  geom_vline(xintercept = c(-40, -20), colour = pal$ink, linewidth = 0.5, linetype = "22") +
+  geom_text(data = zones, aes(x = (x0 + x1) / 2, y = 2.85, label = lab),
+            size = 3.1, fontface = "bold", colour = pal$ink, lineheight = 0.95) +
+  scale_colour_manual(values = c("not yet raised" = pal$mid,
+                                 "on a raised limit" = pal$main), name = NULL) +
+  coord_cartesian(ylim = c(0.6, 3.1), clip = "off") +
+  labs(title = "Three stretches, and only some of them are usable",
+       subtitle = "Two cohorts whose limits went up twenty months apart",
+       x = "Calendar month", y = NULL,
+       caption = "In the middle stretch B is a legitimate control for A. In the right-hand one it is not.")
+```
+
+In the first stretch neither cohort has been treated, so there is nothing to compare. In the
+second, A has been treated and B has not, so B is a perfectly good control. In the third, both
+have been treated, and using either as the other's control means comparing one treated group
+against another.
+
+The third stretch exists for **every pair of cohorts with different dates**.
+
+```{r}
+#| label: tbl-pairs
+#| tbl-cap: "How many two-by-two comparisons the data offers"
+data.table(
+  `Kind of comparison` = c("a cohort against the never-treated",
+                           "a cohort against another cohort"),
+  Count = c(nk(n_co), nk(n_co * (n_co - 1) / 2)),
+  `Clean?` = c("yes, always",
+               "only while the second cohort is still untreated"))
+```
+
+`r nk(n_co * (n_co - 1) / 2)` cohort pairs, each contributing a comparison that is fine in one
+stretch of time and not in another. The regression does not ask which is which. It takes the
+weighted average.
+
+::: {.callout-important}
+## None of this shows up in a coefficient
+This is the difficulty with staggered timing. The specification error in
+[chapter 1](01-first-attempt.qmd) announced itself with a pre-period half a percentage point
+below zero, visible on the chart.
+
+This one does not. The output looks identical, the standard errors look fine, and the
+pre-period can be flat while the post-period average is a blend that includes comparisons
+pointing the wrong way.
+
+Seeing it means taking the estimator apart, which is what the next chapter does.
+:::
+
+## Where this data sits on the risk
+
+Not every staggered panel is in trouble. The damage depends on how much weight those
+comparisons carry, which depends on the shape of the cohorts.
+
+```{r}
+#| label: fig-exposure
+#| fig-cap: "How much of the calendar each cohort spends already treated."
+#| fig-height: 3.8
+sp <- d[treated == 1, .(from = min(MONTHS_BALANCE), to = max(MONTHS_BALANCE)), by = SK_ID_PREV]
+sp <- merge(sp, unique(d[treated == 1, .(SK_ID_PREV, cohort)]), by = "SK_ID_PREV")
+ex <- sp[, .(accounts = .N,
+             months_after = mean(pmax(to - cohort, 0))), by = cohort][order(cohort)]
+
+ggplot(ex, aes(cohort, months_after, size = accounts)) +
+  geom_point(colour = pal$accent, alpha = 0.7) +
+  scale_size_continuous(range = c(1.5, 9), name = "accounts",
+                        labels = label_number(big.mark = " ")) +
+  labs(title = "Early cohorts spend a long time as potential controls",
+       subtitle = "Average months an account is observed after its own increase",
+       x = "Calendar month of the increase", y = "Months observed after the increase",
+       caption = "An account in this region is treated, and available as a comparison for cohorts treated later.")
+```
+
+Early cohorts are small but long-lived: an account raised in month
+`r n0(min(co$cohort), 0)` sits in the panel for years afterwards, treated the whole time, while
+`r nk(sum(co[cohort > -20]$accounts))` accounts get their increase in the last twenty months
+and could use it as a control.
+
+[The next chapter](04-forbidden-comparison.qmd) shows what this does to the number.
+
+```{r}
+#| output: asis
+#| echo: false
+source_note("03-cohorts.qmd")
+```

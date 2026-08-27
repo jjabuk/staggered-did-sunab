@@ -1,0 +1,86 @@
+---
+title: "What this does not settle"
+subtitle: "The assumption every route shares"
+---
+
+```{r}
+#| label: setup
+#| include: false
+source("R/_common.R")
+d <- panel()
+lo <- -9L; hi <- 13L
+d[, kb := fifelse(is.na(k), NA_integer_, pmax(pmin(as.integer(k), hi), lo))]
+ks <- setdiff(lo:hi, -1L)
+for (kk in ks) d[, paste0("b", kk - lo) := as.integer(!is.na(kb) & kb == kk)]
+bt <- paste0("b", ks - lo)
+m <- feols(as.formula(paste("dpd30 ~", paste(bt, collapse = " + "),
+                            "| SK_ID_PREV + MONTHS_BALANCE")),
+           data = d, cluster = ~SK_ID_PREV)
+p <- data.table(k = ks, est = 100 * coef(m)[bt], se = 100 * se(m)[bt])
+p <- rbind(p, data.table(k = -1L, est = 0, se = 0))[order(k)]
+```
+
+> **Chapter question:** what would still be wrong if every step above were done perfectly?
+
+Everything in this repository has been about which comparisons the estimator makes. All of it
+rests on one thing that was never tested: **that accounts whose limits were never raised are a
+fair stand-in for accounts whose limits were.**
+
+## The pre-period already says otherwise
+
+[Chapter 2](02-reference-category.qmd) found the run-up to the increase is not flat.
+
+```{r}
+#| label: fig-pre
+#| fig-cap: "The eight months before the increase, from the full-panel specification."
+#| fig-height: 3.4
+pre <- p[k %between% c(-8, 0)]
+
+ggplot(pre, aes(k, est)) +
+  geom_hline(yintercept = 0, colour = "grey45", linewidth = 0.5) +
+  geom_ribbon(aes(ymin = est - 1.96 * se, ymax = est + 1.96 * se),
+              fill = pal$light, alpha = 0.8) +
+  geom_line(colour = pal$accent, linewidth = 0.9) +
+  geom_point(size = 2.4, colour = pal$accent) +
+  scale_x_continuous(breaks = seq(-8, 0, 2)) +
+  scale_y_continuous(labels = label_number(accuracy = 0.05, suffix = " pp")) +
+  labs(title = "Treated accounts are improving before anything happens to them",
+       subtitle = paste0("k = -8 sits at ", n1(p[k == -8]$est), " pp, t = ",
+                         n0(p[k == -8]$est / p[k == -8]$se, 1)),
+       x = "Months from the limit increase", y = "Effect on 30+ day delinquency")
+```
+
+`r n1(p[k == -8]$est)` pp eight months out, decaying to nothing by the baseline, with two of
+those coefficients significant. The lender is not picking accounts at random. It picks ones
+that have recently improved, and the estimator cannot tell that trajectory apart from the
+effect of the increase.
+
+Every route in [chapter 8](08-do-they-agree.qmd) inherits this. They differ in how they weight
+comparisons; they agree in trusting the same control group.
+
+## What would help
+
+**Bounding it rather than assuming it away.** Rambachan and Roth's approach asks how large a
+violation of parallel trends the result survives, giving a sensitivity statement instead of a
+pass or fail on the pre-period. It is the next tool to reach for, and it is not in this
+repository.
+
+**A cleaner event.** The increases are the lender's decision throughout. No panel method fixes
+that; only random assignment does.
+
+## And what the number is
+
+An effect on the treated: `r nk(uniqueN(d[treated == 1]$SK_ID_PREV))` accounts that actually
+received an increase, over the months this panel covers. Not an answer about raising limits
+across a book, and not a claim that would transfer to a different lender or a different product.
+
+The result here is `r n1(0.1202)` pp. Stated in full: *among accounts this lender chose to
+reward, in the year after the increase, arrears rose by about a tenth of a percentage point,
+provided the accounts it did not reward were on the same path.* The last clause is still doing
+most of the work.
+
+```{r}
+#| output: asis
+#| echo: false
+source_note("09-what-it-does-not-settle.qmd")
+```

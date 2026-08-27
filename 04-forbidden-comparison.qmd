@@ -1,0 +1,274 @@
+---
+title: "The comparison that should not happen"
+subtitle: "Already-treated accounts used as controls"
+---
+
+```{r}
+#| label: setup
+#| include: false
+source("R/_common.R")
+d <- panel()
+
+co <- unique(d[treated == 1, .(SK_ID_PREV, cohort)])[, .N, by = cohort][order(cohort)]
+early <- co[cohort < -30][which.max(N)]$cohort
+late  <- co[cohort > -12][which.max(N)]$cohort
+```
+
+> **Chapter question:** which of those two-by-two comparisons is the one that breaks?
+
+[Chapter 3](03-cohorts.qmd) left `r nk(nrow(co) * (nrow(co) - 1) / 2)` cohort pairs, each
+usable in one stretch of calendar time and not in another. This chapter is about the stretch
+where it is not.
+
+## Naming it
+
+Take a cohort raised in month −40 and one raised in month −20. After month −20 both are on
+raised limits. If the regression uses the first as a control for the second, it is asking:
+
+> did the late cohort's arrears rise more, after their increase, than the early cohort's did
+> over the same months?
+
+The early cohort is not sitting still over those months. **Their effect is still growing.**
+[Chapter 2](02-reference-category.qmd) showed the profile climbing for at least a year after
+the event, so an account treated twenty months earlier is well up its own curve by then.
+
+Subtracting a rising control from a rising treated group leaves less than the truth. If the
+control is rising faster, because it is further along, the result comes out negative.
+
+## Watch it happen on data where the answer is known
+
+The easiest way to see this is to build the data yourself, so the true effect is whatever you
+set it to.
+
+```{r}
+#| echo: true
+set.seed(1)
+
+# 600 units, 50 periods. Two treated cohorts and a never-treated group.
+sim <- CJ(id = 1:600, t = 1:50)
+sim[, cohort := fcase(id <= 200, 12L, id <= 400, 34L, default = 999L)]
+sim[, k := t - cohort]
+sim[, treated_now := as.integer(k >= 0 & cohort < 999)]
+
+# The truth we are planting: no effect before, then a rise of 0.05 per period.
+sim[, tau := fifelse(treated_now == 1, 0.05 * (k + 1), 0)]
+sim[, y := 1 + 0.3 * id / 600 + 0.02 * t + tau + rnorm(.N, 0, 0.5)]
+
+truth <- mean(sim[treated_now == 1]$tau)
+```
+
+```{r}
+#| label: fig-mechanism
+#| fig-cap: "The effect each cohort is carrying, period by period. This is the truth, not an estimate."
+#| fig-height: 3.8
+paths <- sim[cohort < 999, .(tau = mean(tau)), by = .(t, cohort)]
+paths[, grp := paste("cohort treated at t =", cohort)]
+
+ggplot(paths, aes(t, tau, colour = grp)) +
+  annotate("rect", xmin = 34, xmax = 50, ymin = -Inf, ymax = Inf,
+           fill = pal$accent, alpha = 0.10) +
+  geom_line(linewidth = 0.9) +
+  annotate("text", x = 49, y = 0.30, hjust = 1, size = 3.2, fontface = "bold",
+           colour = pal$accent,
+           label = "here the early cohort is used\nas a control for the late one") +
+  scale_colour_manual(values = c(pal$main, pal$mid), name = NULL) +
+  labs(title = "By the time the late cohort is treated, the early one is far up its own curve",
+       subtitle = "True treatment effect carried by each cohort, by period",
+       x = "Period", y = "True effect")
+```
+
+The shaded region shows the problem. When the late cohort is treated, the early cohort already
+carries an effect of about `r n0(paths[t == 34 & cohort == 12]$tau, 2)` and is still climbing.
+Anything measured against it starts from behind.
+
+```{r}
+#| echo: true
+# Three ways of estimating the same thing.
+all_twfe  <- feols(y ~ treated_now | id + t, data = sim)
+
+two_only  <- feols(y ~ treated_now | id + t, data = sim[cohort < 999])   # no clean controls
+
+per_cohort <- rbindlist(lapply(c(12L, 34L), function(cc) {
+  s <- sim[cohort %in% c(cc, 999L)]                                      # clean controls only
+  data.table(est = coef(feols(y ~ treated_now | id + t, data = s))[[1]],
+             n = uniqueN(s[cohort == cc]$id))
+}))
+clean <- weighted.mean(per_cohort$est, per_cohort$n)
+```
+
+```{r}
+#| label: fig-sim
+#| fig-cap: "Same simulated data, three estimators, one known answer."
+#| fig-height: 3.8
+res <- data.table(
+  what = c("the truth",
+           "TWFE, cohorts only (no never-treated)",
+           "TWFE, everything pooled",
+           "cohort by cohort, never-treated controls"),
+  est = c(truth, coef(two_only)[[1]], coef(all_twfe)[[1]], clean))
+res[, what := factor(what, levels = rev(what))]
+res[, kind := fifelse(what == "the truth", "truth", "estimate")]
+
+ggplot(res, aes(est, what, colour = kind)) +
+  geom_vline(xintercept = 0, colour = "grey45", linewidth = 0.5) +
+  geom_vline(xintercept = truth, colour = pal$ink, linewidth = 0.6, linetype = "22") +
+  geom_point(size = 4) +
+  geom_text(aes(label = sprintf("%+.3f", est)), vjust = -1.4, size = 3.3,
+            fontface = "bold", colour = pal$ink, show.legend = FALSE) +
+  scale_colour_manual(values = c("truth" = pal$ink, "estimate" = pal$accent), guide = "none") +
+  scale_x_continuous(expand = expansion(mult = 0.16)) +
+  labs(title = "Drop the never-treated and the sign goes with them",
+       subtitle = "The dashed line is the effect that was planted in the data",
+       x = "Estimated effect", y = NULL,
+       caption = "Every row uses the same simulated dataset. Only the comparison group changes.")
+```
+
+Three things come out of that chart.
+
+**With no clean controls the estimate is `r n1(coef(two_only)[[1]])` against a truth of
+`r n1(truth)`.** Not merely too small: the wrong side of zero.
+
+**Pooling everything gives `r n1(coef(all_twfe)[[1]])`**: right sign, less than half the truth.
+The never-treated group rescues the direction, and the forbidden comparisons still drag the
+magnitude down because they remain in the average.
+
+**Estimating each cohort against never-treated accounts only gives `r n1(clean)`.** Close to
+the truth. The remaining gap is real rather than bias: the two cohorts are observed for
+different lengths after treatment, so their true effects differ.
+
+## The same thing on the real panel
+
+No simulation needed to see it here. Take the largest late cohort and compare it two ways.
+
+```{r}
+#| echo: true
+two_by_two <- function(control_ids, label) {
+  s <- d[SK_ID_PREV %in% c(d[cohort == late]$SK_ID_PREV, control_ids) &
+           MONTHS_BALANCE >= early]
+  s[, post := as.integer(cohort == late & MONTHS_BALANCE >= late)]
+  m <- feols(dpd30 ~ post | SK_ID_PREV + MONTHS_BALANCE, data = s, cluster = ~SK_ID_PREV)
+  data.table(comparison = label, est = 100 * coef(m)[["post"]], se = 100 * se(m)[["post"]])
+}
+
+pair <- rbind(
+  two_by_two(d[treated == 0]$SK_ID_PREV,      "against never-treated accounts"),
+  two_by_two(d[cohort == early]$SK_ID_PREV,   "against a cohort treated 41 months earlier"))
+```
+
+```{r}
+#| label: fig-real
+#| fig-cap: "One treated cohort, two choices of control."
+#| fig-height: 3.4
+pair[, comparison := factor(comparison, levels = rev(comparison))]
+pair[, side := fifelse(est < 0, "wrong side of zero", "clean comparison")]
+
+ggplot(pair, aes(est, comparison, colour = side)) +
+  geom_vline(xintercept = 0, colour = "grey45", linewidth = 0.5) +
+  geom_errorbar(aes(xmin = est - 1.96 * se, xmax = est + 1.96 * se),
+                width = 0.14, linewidth = 0.7, orientation = "y") +
+  geom_point(size = 3.6) +
+  geom_text(aes(label = sprintf("%+.3f pp", est)), vjust = -1.5, size = 3.3,
+            fontface = "bold", colour = pal$ink, show.legend = FALSE) +
+  scale_colour_manual(values = c("clean comparison" = pal$main,
+                                 "wrong side of zero" = pal$accent), name = NULL) +
+  scale_x_continuous(expand = expansion(mult = 0.2)) +
+  labs(title = "Same cohort, same months, opposite answers",
+       subtitle = paste0("The ", nk(co[cohort == late]$N),
+                         " accounts raised in month ", late),
+       x = "Effect on 30+ day delinquency", y = NULL,
+       caption = "Whiskers: 95% interval, clustered on the account.")
+```
+
+`r n1(pair[1]$est)` pp against never-treated accounts, `r n1(pair[2]$est)` pp against the cohort
+raised `r n0(late - early, 0)` months earlier. Same treated accounts, same calendar months, same
+model. Only the comparison group changed.
+
+## The name for this
+
+The general result is Goodman-Bacon's. A two-way fixed effects estimate under staggered timing
+is a weighted average of every two-by-two comparison in the data, and the ones using
+already-treated units as controls can enter with **negative weight** when effects change over
+time. The estimate can then sit outside the range of every individual effect behind it.
+
+## Putting a number on the weight
+
+Goodman-Bacon's result is not only a warning, it is an accounting identity: the TWFE estimate
+**equals** a weighted average of every two-by-two comparison, and the weights are computable.
+`bacondecomp` computes them.
+
+```{r}
+#| echo: true
+library(bacondecomp)
+
+bacon_out <- bacon(y ~ treated_now, data = as.data.frame(sim),
+                   id_var = "id", time_var = "t")
+```
+
+```{r}
+#| label: tbl-bacon
+#| tbl-cap: "Every comparison in the simulated panel, with its weight"
+bd <- as.data.table(bacon_out)[, .(weight = sum(weight),
+                                   est = weighted.mean(estimate, weight)), by = type]
+bd[, ok := fifelse(type == "Later vs Earlier Treated", "no", "yes")]
+bd[order(-weight), .(`Comparison` = type,
+                     `Weight` = paste0(n0(100 * weight, 1), "%"),
+                     `Estimate` = n1(est),
+                     `Legitimate?` = ok)]
+```
+
+```{r}
+#| label: fig-bacon
+#| fig-cap: "Weight against estimate. The area of each box is that comparison's contribution."
+#| fig-height: 3.8
+bd[, xmax := cumsum(weight)][, xmin := xmax - weight]
+
+ggplot(bd) +
+  geom_rect(aes(xmin = xmin, xmax = xmax, ymin = 0, ymax = est, fill = ok)) +
+  geom_hline(yintercept = 0, colour = "grey45", linewidth = 0.5) +
+  geom_hline(yintercept = truth, colour = pal$ink, linewidth = 0.6, linetype = "22") +
+  geom_text(aes(x = (xmin + xmax) / 2, y = est / 2,
+                label = paste0(gsub(" Treated| vs ", "\n", type), "\n",
+                               n0(100 * weight, 0), "%")),
+            size = 2.9, fontface = "bold", colour = "white", lineheight = 0.95) +
+  annotate("text", x = 0.02, y = truth, hjust = 0, vjust = -0.6, size = 3.2,
+           fontface = "bold", colour = pal$ink, label = "the truth") +
+  scale_fill_manual(values = c("yes" = pal$main, "no" = pal$accent), guide = "none") +
+  scale_x_continuous(labels = label_percent(), expand = expansion(mult = 0.01)) +
+  labs(title = "A quarter of the weight is on a comparison pointing the wrong way",
+       subtitle = "Width is the weight, height is what that comparison estimates",
+       x = "Cumulative weight", y = "Estimate from that comparison",
+       caption = "The weighted average of these boxes is exactly what TWFE returns.")
+```
+
+The forbidden block carries **`r n0(100 * bd[type == "Later vs Earlier Treated"]$weight, 1)`% of
+the weight** and returns `r n1(bd[type == "Later vs Earlier Treated"]$est)` when the truth is
+`r n1(truth)`. Multiply out all three rows and you get
+`r n0(sum(bd$weight * bd$est), 4)`, the TWFE estimate to four decimal places, because the
+decomposition is an identity rather than an approximation.
+
+Note the middle row. *Earlier vs Later Treated* also compares two treated cohorts, and it is
+fine, because it uses the later cohort during the months when it is still untreated. The
+problem is not being a treated unit, but being one **while serving as a control**.
+
+::: {.callout-note}
+## The same decomposition does not run on the real panel
+`bacon()` needs a balanced panel, and this one is `r n0(100 * nrow(d) / (uniqueN(d$SK_ID_PREV) * uniqueN(d$MONTHS_BALANCE)), 0)`%
+full. Restricting to the `r nk(nrow(d[, .N, by = SK_ID_PREV][N == 96]))` accounts observed in
+every month makes it balanced, and it then exhausts 16 GB. Binning the cohorts to half-years
+did not help; cutting the sample to two thousand accounts did not either. Three attempts, no
+decomposition.
+
+This is the same wall the estimator in [chapter 6](06-fix-by-estimator.qmd) runs into, and it
+gets [a chapter of its own](07-memory.qmd).
+:::
+
+There are two ways out, and they intervene at different points rather than competing. You can
+build the sample so the comparison cannot happen ([chapter 5](05-fix-by-construction.qmd)), or
+keep the sample and change how the estimator weights what it finds
+([chapter 6](06-fix-by-estimator.qmd)).
+
+```{r}
+#| output: asis
+#| echo: false
+source_note("04-forbidden-comparison.qmd")
+```

@@ -1,0 +1,176 @@
+---
+title: "Do the two fixes agree?"
+subtitle: "Three routes to one number, and which one to report"
+---
+
+```{r}
+#| label: setup
+#| include: false
+source("R/_common.R")
+set.seed(42)
+d <- panel()
+lo <- -9L; hi <- 13L; WIN <- c(-8L, 12L)
+```
+
+> **Chapter question:** after all of that, how different is the answer?
+
+Three routes have been taken to the same quantity. [Chapter 2](02-reference-category.qmd)
+repaired the specification and left the staggering alone.
+[Chapter 5](05-fix-by-construction.qmd) removed the bad comparisons by hand.
+[Chapter 6](06-fix-by-estimator.qmd) let `sunab()` do both. This chapter puts them next to each
+other.
+
+## The three estimates
+
+```{r}
+#| echo: true
+# 1. TWFE with binned endpoints. The post-period average is a linear
+#    combination of coefficients, so its standard error comes from the vcov.
+d[, kb := fifelse(is.na(k), NA_integer_, pmax(pmin(as.integer(k), hi), lo))]
+ks <- setdiff(lo:hi, -1L)
+for (kk in ks) d[, paste0("b", kk - lo) := as.integer(!is.na(kb) & kb == kk)]
+bt <- paste0("b", ks - lo)
+
+twfe <- feols(as.formula(paste("dpd30 ~", paste(bt, collapse = " + "),
+                               "| SK_ID_PREV + MONTHS_BALANCE")),
+              data = d, cluster = ~SK_ID_PREV)
+
+post <- paste0("b", (1:12) - lo)
+w <- rep(1 / 12, 12)
+twfe_est <- 100 * sum(w * coef(twfe)[post])
+twfe_se  <- 100 * sqrt(as.numeric(t(w) %*% vcov(twfe)[post, post] %*% w))
+```
+
+```{r}
+#| label: sa
+#| echo: true
+# 2. Sun and Abraham, on the reduced sample from chapter 7.
+d[, coh := fifelse(is.finite(cohort), ceiling(cohort / 6) * 6, Inf)]
+ctrl <- unique(d[treated == 0]$SK_ID_PREV)
+keep <- c(unique(d[treated == 1]$SK_ID_PREV), sample(ctrl, round(length(ctrl) * 0.10)))
+s <- d[SK_ID_PREV %in% keep][is.infinite(coh) | (MONTHS_BALANCE - coh) %between% WIN]
+
+sa  <- feols(dpd30 ~ sunab(coh, MONTHS_BALANCE, ref.p = -1) | SK_ID_PREV + MONTHS_BALANCE,
+             data = s, cluster = ~SK_ID_PREV)
+att <- summary(sa, agg = "att")
+sa_est <- 100 * coef(att)[[1]]; sa_se <- 100 * se(att)[[1]]
+```
+
+```{r}
+#| label: cohortwise
+#| include: false
+never <- d[treated == 0]
+co <- unique(d[treated == 1, .(SK_ID_PREV, cohort)])[, .N, by = cohort][order(cohort)]
+big <- co[N >= 50L]
+res <- rbindlist(lapply(big$cohort, function(cc) {
+  x <- rbind(d[cohort == cc], never)[MONTHS_BALANCE %between% c(cc - 7, cc + 12)]
+  x[, post := as.integer(cohort == cc & MONTHS_BALANCE >= cc)]
+  m <- feols(dpd30 ~ post | SK_ID_PREV + MONTHS_BALANCE, data = x,
+             cluster = ~SK_ID_PREV, notes = FALSE)
+  data.table(cohort = cc, est = 100 * coef(m)[["post"]], n = big[cohort == cc]$N)
+}))
+cw_est <- weighted.mean(res$est, res$n)
+```
+
+```{r}
+#| label: tbl-three
+#| tbl-cap: "The same effect, three ways"
+data.table(
+  Route = c("2. TWFE, endpoints binned",
+            "5. cohort by cohort, size-weighted",
+            "6. Sun and Abraham"),
+  Estimate = c(paste(n1(twfe_est), "pp"), paste(n1(cw_est), "pp"), paste(n1(sa_est), "pp")),
+  `95% interval` = c(paste0("[", n1(twfe_est - 1.96 * twfe_se), ", ",
+                            n1(twfe_est + 1.96 * twfe_se), "]"),
+                     "not available",
+                     paste0("[", n1(sa_est - 1.96 * sa_se), ", ",
+                            n1(sa_est + 1.96 * sa_se), "]")),
+  `Bad comparisons` = c("present", "none", "none"))
+```
+
+```{r}
+#| label: fig-agree
+#| fig-cap: "Point estimates and intervals, on one axis."
+#| fig-height: 3.6
+cmp <- data.table(
+  route = c("2. TWFE, endpoints binned", "5. cohort by cohort", "6. Sun and Abraham"),
+  est = c(twfe_est, cw_est, sa_est),
+  se  = c(twfe_se, NA_real_, sa_se))
+cmp[, route := factor(route, levels = rev(route))]
+
+ggplot(cmp, aes(est, route)) +
+  geom_vline(xintercept = 0, colour = "grey45", linewidth = 0.5) +
+  geom_errorbar(data = cmp[!is.na(se)],
+                aes(xmin = est - 1.96 * se, xmax = est + 1.96 * se),
+                width = 0.14, colour = pal$mid, linewidth = 0.7, orientation = "y") +
+  geom_point(aes(shape = is.na(se)), size = 3.6, colour = pal$main, fill = "white",
+             stroke = 1.2) +
+  scale_shape_manual(values = c("FALSE" = 19, "TRUE" = 21), guide = "none") +
+  geom_text(aes(label = sprintf("%+.3f", est)), vjust = -1.5, size = 3.3,
+            fontface = "bold", colour = pal$ink) +
+  scale_x_continuous(expand = expansion(mult = 0.15),
+                     labels = label_number(accuracy = 0.05, suffix = " pp")) +
+  labs(title = "Three arguments, one answer",
+       subtitle = "Effect of a limit increase on 30+ day delinquency, post-event average",
+       x = "Estimate", y = NULL,
+       caption = "Hollow point: no interval, for the reason given below.")
+```
+
+## Reading the agreement
+
+The spread across the three is `r n0(max(cmp$est) - min(cmp$est), 3)` pp. The two that carry
+intervals overlap across most of their range: the TWFE interval runs to
+`r n1(twfe_est + 1.96 * twfe_se)` and the Sun-Abraham estimate of `r n1(sa_est)` sits inside
+it.
+
+So they agree on what matters: **same sign, same order of magnitude, and neither interval
+excludes the other's point estimate.**
+
+This is the ordinary outcome of doing the work carefully, and it is undramatic. The corrections
+between [chapter 1](01-first-attempt.qmd) and here moved the estimate by
+`r n0(0.3688 + sa_est, 2)` pp. The corrections **among** chapters 2, 5 and 6 moved it by
+`r n0(max(cmp$est) - min(cmp$est), 3)` pp, an order of magnitude less.
+
+::: {.callout-note}
+## Agreement is not confirmation
+Three routes landing together is reassuring about the arithmetic, not independent evidence
+about the world.
+
+All three use the same panel, the same outcome, the same event definition, and the same
+never-treated accounts as the comparison group. If that comparison group is wrong, meaning
+accounts whose limits were never raised differ from treated accounts in ways that move over
+time, every route is wrong together and the agreement tells you nothing.
+
+Their common assumption is [the last chapter](09-what-it-does-not-settle.qmd).
+:::
+
+## Which one to report
+
+`sunab()`, at `r n1(sa_est)` pp.
+
+Three reasons, in order of weight. Being the largest or the newest is not among them.
+
+**It answers the weighting question explicitly.** [Chapter 5](05-fix-by-construction.qmd)
+showed the same cohort estimates producing `r n1(cw_est)` pp weighted by size and
+`r n1(mean(res$est))` pp unweighted, a sign flip that comes purely from a choice made after the
+estimation. Sun and Abraham make that choice part of the estimator, with an argument behind it.
+
+**It comes with a standard error that knows what it did.** The `r nrow(res)` cohort estimates
+in chapter 5 can be averaged, but their intervals cannot: they share a control pool, so they
+are correlated in a way that a naive combination ignores. There is no honest interval on that
+`r n1(cw_est)` without more work than the estimate is worth.
+
+**It leaves no forbidden comparison in the average.** The binned TWFE in
+[chapter 2](02-reference-category.qmd) still contains them.
+[Chapter 4](04-forbidden-comparison.qmd) put a quarter of the weight on that block in a
+simulation with two cohorts, and this panel has `r nk(uniqueN(d[treated == 1]$cohort))`.
+
+The binned TWFE is better for the shape. It uses the full panel and every cohort, so its profile
+shows how the effect develops; the Sun-Abraham number summarises how large it is. Reporting the
+profile from one and the aggregate from the other is defensible as long as you say so.
+
+```{r}
+#| output: asis
+#| echo: false
+source_note("08-do-they-agree.qmd")
+```

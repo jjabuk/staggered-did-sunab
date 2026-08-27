@@ -1,0 +1,214 @@
+---
+title: "What the reference category contains"
+subtitle: "Keeping the rows, taking away their vote"
+---
+
+```{r}
+#| label: setup
+#| include: false
+source("R/_common.R")
+d <- panel()
+
+# 1. as written
+et <- event_terms(d)
+naive <- feols(as.formula(paste("dpd30 ~", paste(et$terms, collapse = " + "),
+                                "| SK_ID_PREV + MONTHS_BALANCE")),
+               data = d, cluster = ~SK_ID_PREV)
+p_naive <- data.table(k = et$ks, est = 100 * coef(naive)[et$terms], spec = "as written")
+
+# 2. out-of-window rows dropped
+trimmed <- d[treated == 0 | k %between% c(-8, 12)]
+et2 <- event_terms(trimmed)
+drop <- feols(as.formula(paste("dpd30 ~", paste(et2$terms, collapse = " + "),
+                               "| SK_ID_PREV + MONTHS_BALANCE")),
+              data = trimmed, cluster = ~SK_ID_PREV)
+p_drop <- data.table(k = et2$ks, est = 100 * coef(drop)[et2$terms], spec = "rows dropped")
+
+lo <- -9L; hi <- 13L
+```
+
+> **Chapter question:** what is the omitted category comparing against?
+
+[Chapter 1](01-first-attempt.qmd) ended with a repair that works and costs half the treated
+observations. There is a version that costs nothing.
+
+## Give them their own dummy
+
+The problem was not that those rows exist. They carried no event-time dummy, so the regression
+had nowhere to put them except the baseline. Give them one.
+
+```{r}
+#| echo: true
+# Everything at or beyond the window edges is pushed into a single endpoint bin.
+# Nothing leaves the sample; the far-out months simply stop being the baseline.
+d[, kb := fifelse(is.na(k), NA_integer_, pmax(pmin(as.integer(k), hi), lo))]
+
+ks <- setdiff(lo:hi, -1L)
+for (kk in ks) d[, paste0("b", kk - lo) := as.integer(!is.na(kb) & kb == kk)]
+bt <- paste0("b", ks - lo)
+
+binned <- feols(
+  as.formula(paste("dpd30 ~", paste(bt, collapse = " + "),
+                   "| SK_ID_PREV + MONTHS_BALANCE")),
+  data = d, cluster = ~SK_ID_PREV)
+```
+
+```{r}
+#| label: prof
+#| include: false
+prof <- data.table(k = ks, est = 100 * coef(binned)[bt], se = 100 * se(binned)[bt])
+prof <- rbind(prof, data.table(k = -1L, est = 0, se = 0))[order(k)]
+prof[, kind := fifelse(k %in% c(lo, hi), "endpoint bin", "single month")]
+```
+
+```{r}
+#| label: tbl-three
+#| tbl-cap: "Three ways to handle the same rows"
+data.table(
+  Specification = c("as written", "out-of-window rows dropped", "endpoints binned"),
+  `Treated rows in the sample` = c(nk(nrow(d[treated == 1])),
+                                   nk(nrow(trimmed[treated == 1])),
+                                   nk(nrow(d[treated == 1]))),
+  `Pre-period (k -8..-2)` = c(n1(mean(p_naive[k %between% c(-8, -2)]$est)),
+                              n1(mean(p_drop[k %between% c(-8, -2)]$est)),
+                              n1(mean(prof[k %between% c(-8, -2)]$est))),
+  `Post-period (k 1..12)` = c(n1(mean(p_naive[k > 0 & k <= 12]$est)),
+                              n1(mean(p_drop[k > 0 & k <= 12]$est)),
+                              n1(mean(prof[k %between% c(1, 12)]$est))))
+```
+
+Binning lands in the same place as dropping and keeps every row. It is the standard treatment
+for this in applied work.
+
+```{r}
+#| label: fig-binned
+#| fig-cap: "The corrected profile. The two hollow points are bins, not months."
+#| fig-height: 4.4
+ggplot(prof, aes(k, est)) +
+  annotate("rect", xmin = -Inf, xmax = lo + 0.5, ymin = -Inf, ymax = Inf,
+           fill = pal$mid, alpha = 0.12) +
+  annotate("rect", xmin = hi - 0.5, xmax = Inf, ymin = -Inf, ymax = Inf,
+           fill = pal$mid, alpha = 0.12) +
+  geom_hline(yintercept = 0, colour = "grey45", linewidth = 0.5) +
+  geom_vline(xintercept = 0.5, colour = pal$accent, linewidth = 0.6, linetype = "22") +
+  geom_ribbon(data = prof[kind == "single month"],
+              aes(ymin = est - 1.96 * se, ymax = est + 1.96 * se),
+              fill = pal$light, alpha = 0.8) +
+  geom_line(data = prof[kind == "single month"], colour = pal$main, linewidth = 0.9) +
+  geom_point(data = prof[kind == "single month" & k != -1], size = 2.3, colour = pal$main) +
+  geom_pointrange(data = prof[kind == "endpoint bin"],
+                  aes(ymin = est - 1.96 * se, ymax = est + 1.96 * se),
+                  shape = 21, fill = "white", colour = pal$ink, size = 0.6, stroke = 1.1) +
+  geom_point(data = prof[k == -1], size = 3.6, shape = 21, stroke = 1.2,
+             colour = pal$ink, fill = "white") +
+  annotate("text", x = lo + 0.7, y = 1.02, hjust = 0, size = 3.1, fontface = "bold",
+           colour = pal$ink, label = "everything 9 or more months before") +
+  annotate("text", x = hi - 0.7, y = -0.09, hjust = 1, size = 3.1, fontface = "bold",
+           colour = pal$ink, label = "everything 13 or more months after") +
+  scale_x_continuous(breaks = c(lo, seq(-6, 9, 3), hi),
+                     labels = c("-9 and\nearlier", seq(-6, 9, 3), "13 and\nlater")) +
+  scale_y_continuous(labels = label_number(accuracy = 0.2, suffix = " pp")) +
+  coord_cartesian(clip = "off") +
+  labs(title = "The far-out months were never neutral",
+       subtitle = "Effect on 30+ day delinquency, with every treated observation still in the sample",
+       x = "Months from the limit increase", y = "Effect on 30+ day delinquency",
+       caption = "Shaded band: 95% interval, clustered on the account. Month -1 is the baseline.")
+```
+
+## The bins are not decoration
+
+An endpoint bin is a coefficient like any other, and the one on the left is the largest number
+on the chart: `r n1(prof[k == lo]$est)` pp, `t = `r n0(prof[k == lo]$est / prof[k == lo]$se, 1)``.
+
+Nine or more months before their increase, these accounts were running **a full percentage
+point higher** on delinquency than in the month before it.
+
+::: {.callout-important}
+## The pre-period is not flat, it is converging
+Look at the months between the bin and the baseline: `r n1(prof[k == -8]$est)`,
+`r n1(prof[k == -7]$est)`, `r n1(prof[k == -6]$est)`, `r n1(prof[k == -5]$est)`,
+`r n1(prof[k == -4]$est)`, `r n1(prof[k == -3]$est)` pp. The first two are significant
+(`t = `r n0(prof[k == -8]$est / prof[k == -8]$se, 1)`` and
+`r n0(prof[k == -7]$est / prof[k == -7]$se, 1)`); the rest are not.
+
+This is a trajectory rather than noise. These accounts improve as they approach the month their
+limit goes up, which is what you would expect from a lender that raises limits for customers
+who have recently been paying on time.
+
+The broken specification hid this. With the far-out months sitting in the baseline, the whole
+profile was shifted down onto a shelf and the approach to zero was invisible.
+:::
+
+```{r}
+#| label: fig-approach
+#| fig-cap: "The run-up to the increase, on its own scale."
+#| fig-height: 3.8
+pre <- prof[k %between% c(-8, 0)]
+
+ggplot(pre, aes(k, est)) +
+  geom_hline(yintercept = 0, colour = "grey45", linewidth = 0.5) +
+  geom_ribbon(aes(ymin = est - 1.96 * se, ymax = est + 1.96 * se),
+              fill = pal$light, alpha = 0.8) +
+  geom_line(colour = pal$main, linewidth = 0.9) +
+  geom_point(aes(shape = k == -1, size = k == -1),
+             colour = pal$main, fill = "white", stroke = 1.1) +
+  scale_shape_manual(values = c("FALSE" = 19, "TRUE" = 21), guide = "none") +
+  scale_size_manual(values = c("FALSE" = 2.4, "TRUE" = 3.6), guide = "none") +
+  annotate("segment", x = -8, xend = -2, y = 0.155, yend = 0.155,
+           colour = pal$accent, linewidth = 0.5,
+           arrow = arrow(length = unit(6, "pt"), type = "closed")) +
+  annotate("text", x = -8, y = 0.168, hjust = 0, size = 3.2, fontface = "bold",
+           colour = pal$accent, label = "improving towards the month of the increase") +
+  scale_x_continuous(breaks = seq(-8, 0, 2)) +
+  scale_y_continuous(labels = label_number(accuracy = 0.05, suffix = " pp")) +
+  labs(title = "Accounts arrive at the increase on the way up",
+       subtitle = "Same coefficients as above, zoomed on the eight months before the event",
+       x = "Months from the limit increase", y = "Effect on 30+ day delinquency",
+       caption = "Hollow point: the baseline month, fixed at zero.")
+```
+
+## What the baseline holds now
+
+```{r}
+#| label: tbl-baseline
+#| tbl-cap: "The omitted category, before and after"
+data.table(
+  Specification = c("as written", "endpoints binned"),
+  `Never-treated account-months` = c(nk(nrow(d[treated == 0])), nk(nrow(d[treated == 0]))),
+  `Treated account-months` = c(nk(nrow(d[treated == 1 & !(k %between% c(-8, 12))])),
+                               nk(nrow(d[treated == 1 & k == -1]))),
+  `What it means` = c("half the treated data acts as a control",
+                      "one month per treated account, by design"))
+```
+
+The baseline is now what it was always supposed to be: never-treated accounts, plus each
+treated account in the single month before its own increase. Every other treated observation
+carries a dummy that says where it sits relative to the event.
+
+::: {.callout-note}
+## The rule
+An omitted category is never empty. When you leave a level out of a set of dummies, everything
+that matches none of the remaining levels falls into it, and the regression does not report
+what landed there.
+
+Before reading a coefficient, count the rows in the baseline and check what they are. Two lines
+of code here, and it reversed the sign of the finding.
+:::
+
+## What this chapter did not fix
+
+The profile now behaves, and it is still not trustworthy.
+
+Every comparison so far has been treated-against-baseline, with all treated accounts pooled
+together as though they were one group. They are not. They got their increases in
+`r uniqueN(d[treated == 1]$cohort[is.finite(d[treated == 1]$cohort)])` different months, and a
+two-way model handles that by quietly comparing some of them against each other.
+
+That is a different problem, it does not show up in a pre-period chart, and it is
+[the next chapter](03-cohorts.qmd).
+
+```{r}
+#| output: asis
+#| echo: false
+source_note("02-reference-category.qmd")
+```

@@ -1,0 +1,274 @@
+---
+title: "The event study you would write first"
+subtitle: "A window, a set of dummies, and a profile that is negative everywhere"
+---
+
+```{r}
+#| label: setup
+#| include: false
+source("R/_common.R")
+d <- panel()
+
+et <- event_terms(d)
+naive <- feols(as.formula(paste("dpd30 ~", paste(et$terms, collapse = " + "),
+                                "| SK_ID_PREV + MONTHS_BALANCE")),
+               data = d, cluster = ~SK_ID_PREV)
+prof <- data.table(k = et$ks, est = 100 * coef(naive)[et$terms], se = 100 * se(naive)[et$terms])
+prof <- rbind(prof, data.table(k = -1L, est = 0, se = 0))[order(k)]
+
+tr <- d[treated == 1]
+inside  <- nrow(tr[k %between% c(-8, 12)])
+outside <- nrow(tr) - inside
+```
+
+> **Chapter question:** why does the obvious event-study specification return a pre-period that is nowhere near zero?
+
+A single average tells you the limit increase moved arrears, but not when. The timing carries
+most of the evidence. An effect that shows up the month before the increase is selection; one
+that shows up three months after and grows is a mechanism.
+
+So instead of one coefficient, estimate one per month around the event.
+
+## The specification anyone writes
+
+```{r}
+#| echo: true
+# One dummy per month from the account's own increase, k = -8 .. 12.
+# Month -1 is left out as the baseline: every other coefficient is read
+# against the month before the limit went up.
+et <- event_terms(d, lo = -8L, hi = 12L, ref = -1L)
+
+naive <- feols(
+  as.formula(paste("dpd30 ~", paste(et$terms, collapse = " + "),
+                   "| SK_ID_PREV + MONTHS_BALANCE")),
+  data = d, cluster = ~SK_ID_PREV)
+```
+
+Account fixed effects, calendar-month fixed effects, standard errors clustered on the account.
+A standard setup that would pass a review without comment.
+
+```{r}
+#| label: fig-naive
+#| fig-cap: "The profile as written. The shaded region is before the increase."
+#| fig-height: 4.2
+ggplot(prof, aes(k, est)) +
+  annotate("rect", xmin = -Inf, xmax = 0.5, ymin = -Inf, ymax = Inf,
+           fill = pal$mid, alpha = 0.10) +
+  geom_hline(yintercept = 0, colour = "grey45", linewidth = 0.5) +
+  geom_vline(xintercept = 0.5, colour = pal$accent, linewidth = 0.6, linetype = "22") +
+  geom_ribbon(aes(ymin = est - 1.96 * se, ymax = est + 1.96 * se),
+              fill = pal$accent, alpha = 0.15) +
+  geom_line(colour = pal$accent, linewidth = 0.9) +
+  geom_point(data = prof[k != -1], size = 2.3, colour = pal$accent) +
+  # k = -1 is the omitted category, pinned at zero by construction. Marking it
+  # is the point of the chart: everything else is measured against that dot,
+  # and it sits half a percentage point away from its own neighbours.
+  geom_point(data = prof[k == -1], size = 4, shape = 21, stroke = 1.4,
+             colour = pal$ink, fill = "white") +
+  annotate("text", x = -0.7, y = 0.035, hjust = 1, size = 3.2, fontface = "bold",
+           colour = pal$ink, label = "the baseline, fixed at zero") +
+  annotate("text", x = -8, y = -0.30, hjust = 0, size = 3.3, fontface = "bold",
+           colour = "grey35",
+           label = "before the increase: should be flat at zero") +
+  scale_x_continuous(breaks = seq(-8, 12, 4)) +
+  scale_y_continuous(labels = label_number(accuracy = 0.1, suffix = " pp")) +
+  labs(title = "Arrears fell. They also fell before the limit went up.",
+       subtitle = "Effect on 30+ day delinquency by months from the account's own increase",
+       x = "Months from the limit increase", y = "Effect on 30+ day delinquency",
+       caption = "Shaded band: 95% interval, clustered on the account.")
+```
+
+Read it and the finding is that raising a limit **reduces** arrears by around
+`r n0(abs(mean(prof[k > 0]$est)), 2)` pp. Read it more carefully and it is worse than that: the
+same reduction is already there eight months **before** the increase, at
+`r n1(prof[k == -8]$est)` pp with `t = `r n0(prof[k == -8]$est / prof[k == -8]$se, 1)``.
+
+::: {.callout-important}
+## The pre-period is the tell
+A causal story has to explain why the effect starts when the treatment does. This profile has
+no such point: it is flat and negative across the whole window, and month zero is not special.
+
+When that happens, suspect the specification before the world.
+:::
+
+## What is in the baseline
+
+Every coefficient here is read against the omitted category, meaning the observations that
+carry none of the `k` dummies. So the question is what that category holds.
+
+It holds two things. Never-treated accounts, which is intended. And every treated
+account-month **outside** the window, which is not.
+
+```{r}
+#| echo: true
+tr <- d[treated == 1]
+window_ <- tr[, .(rows = .N), by = .(position = fifelse(k < -8, "before the window",
+                                              fifelse(k > 12, "after the window", "inside")))]
+window_[, share := 100 * rows / sum(rows)]
+```
+
+```{r}
+#| label: tbl-window
+#| tbl-cap: "Where treated account-months actually sit, relative to their own increase"
+window_[order(-rows), .(Position = position, `Account-months` = nk(rows),
+                        Share = paste0(n0(share, 1), "%"))]
+```
+
+Half the treated data is outside the window. These accounts are observed from
+`r n0(min(tr$k), 0)` to `r n0(max(tr$k), 0)` months around their own event, and the window
+covers twenty-one of those.
+
+```{r}
+#| label: fig-where
+#| fig-cap: "Every treated account-month, by distance from its own limit increase."
+#| fig-height: 4.0
+h <- tr[, .N, by = .(kk = pmax(pmin(k, 40L), -40L))]
+h[, zone := fifelse(kk %between% c(-8, 12), "inside the window", "in the baseline")]
+
+ggplot(h, aes(kk, N, fill = zone)) +
+  geom_col(width = 1) +
+  scale_fill_manual(values = c("inside the window" = pal$main,
+                               "in the baseline" = pal$accent), name = NULL) +
+  scale_y_continuous(labels = label_number(big.mark = " ")) +
+  scale_x_continuous(breaks = seq(-40, 40, 20),
+                     labels = c("-40 or less", "-20", "0", "20", "40 or more")) +
+  labs(title = "The window covers half of the treated observations",
+       subtitle = "Everything in red is being used as a control for everything in blue",
+       x = "Months from the account's own limit increase", y = "Account-months",
+       caption = "Distances beyond 40 months either way are stacked into the end bars.")
+```
+
+## Why that reverses the sign
+
+Those `r nk(outside)` rows are not a neutral addition to the baseline. They are treated
+accounts, and treated accounts in this book are the healthy ones:
+
+```{r}
+#| label: tbl-base
+#| tbl-cap: "30+ day delinquency among the observations acting as the baseline"
+data.table(
+  `In the baseline` = c("never-treated accounts", "treated, outside the window"),
+  `Account-months` = c(nk(nrow(d[treated == 0])), nk(outside)),
+  `30+ dpd` = c(paste0(n0(100 * mean(d[treated == 0]$dpd30), 3), "%"),
+                paste0(n0(100 * mean(tr[!(k %between% c(-8, 12))]$dpd30), 3), "%")))
+```
+
+The intended baseline runs at `r n0(100 * mean(d[treated == 0]$dpd30), 2)`% delinquency. The
+accidental one runs at `r n0(100 * mean(tr[!(k %between% c(-8, 12))]$dpd30), 3)`%, six times
+lower. Mixing them drags the comparison point down, and every coefficient measured against it
+moves down with it. Hence the flat negative shelf on the chart.
+
+The claim is checkable. Drop those rows and nothing else changes:
+
+```{r}
+#| echo: true
+trimmed <- d[treated == 0 | k %between% c(-8, 12)]
+et2 <- event_terms(trimmed)
+refit <- feols(as.formula(paste("dpd30 ~", paste(et2$terms, collapse = " + "),
+                                "| SK_ID_PREV + MONTHS_BALANCE")),
+               data = trimmed, cluster = ~SK_ID_PREV)
+p2 <- data.table(k = et2$ks, est = 100 * coef(refit)[et2$terms])
+```
+
+```{r}
+#| label: tbl-refit
+#| tbl-cap: "The same specification, with and without the out-of-window rows"
+data.table(
+  Sample = c("as written", "out-of-window treated rows removed"),
+  `Pre-period mean (k -8..-2)` = c(n1(mean(prof[k %between% c(-8, -2)]$est)),
+                                   n1(mean(p2[k %between% c(-8, -2)]$est))),
+  `Post-period mean (k 1..12)` = c(n1(mean(prof[k > 0]$est)),
+                                   n1(mean(p2[k > 0]$est))))
+```
+
+The pre-period goes to `r n1(mean(p2[k %between% c(-8, -2)]$est))` pp and the post-period turns
+positive. Same data, same model, same fixed effects. The only difference is which rows were
+allowed to serve as the comparison.
+
+```{r}
+#| label: fig-tradeoff
+#| fig-cap: "What removing those rows buys, and what it costs."
+#| fig-height: 6.2
+both <- rbind(
+  prof[k != -1, .(k, est, spec = "as written")],
+  p2[, .(k, est, spec = "out-of-window rows removed")])
+both[, spec := factor(spec, levels = c("as written", "out-of-window rows removed"))]
+
+top <- ggplot(both, aes(k, est, colour = spec)) +
+  geom_hline(yintercept = 0, colour = "grey45", linewidth = 0.5) +
+  geom_vline(xintercept = 0.5, colour = "grey45", linewidth = 0.5, linetype = "22") +
+  geom_line(linewidth = 0.9) +
+  geom_point(size = 2.2) +
+  scale_colour_manual(values = c("as written" = pal$accent,
+                                 "out-of-window rows removed" = pal$main), name = NULL) +
+  scale_x_continuous(breaks = seq(-8, 12, 4)) +
+  scale_y_continuous(labels = label_number(accuracy = 0.1, suffix = " pp")) +
+  labs(title = "The estimate is fixed",
+       subtitle = "Flat before the increase, rising after, instead of a negative shelf",
+       x = NULL, y = "Effect on 30+ day delinquency")
+
+# The same rows do a different job in each specification. In the first they are
+# not discarded at all — they are in the baseline, which is the whole problem.
+cost <- rbind(
+  data.table(spec = "as written", part = "carries an event-time dummy",
+             rows = inside,  xmid = inside / 2),
+  data.table(spec = "as written", part = "sits in the baseline",
+             rows = outside, xmid = inside + outside / 2),
+  data.table(spec = "out-of-window rows removed", part = "carries an event-time dummy",
+             rows = inside,  xmid = inside / 2),
+  data.table(spec = "out-of-window rows removed", part = "dropped from the sample",
+             rows = outside, xmid = inside + outside / 2))
+cost[, spec := factor(spec, levels = c("out-of-window rows removed", "as written"))]
+cost[, part := factor(part, levels = c("carries an event-time dummy",
+                                       "sits in the baseline",
+                                       "dropped from the sample"))]
+
+bottom <- ggplot(cost, aes(rows, spec, fill = part)) +
+  geom_col(width = 0.5, position = position_stack(reverse = TRUE)) +
+  geom_text(aes(x = xmid, label = nk(rows)), size = 3.3, fontface = "bold",
+            colour = "white", show.legend = FALSE) +
+  scale_fill_manual(values = c("carries an event-time dummy" = pal$main,
+                               "sits in the baseline"        = pal$accent,
+                               "dropped from the sample"     = pal$mid), name = NULL) +
+  guides(fill = guide_legend(nrow = 1)) +
+  scale_x_continuous(labels = label_number(big.mark = " "),
+                     expand = expansion(mult = c(0, 0.03))) +
+  labs(title = "The same rows, doing a different job",
+       subtitle = "Treated account-months, by what the regression does with them",
+       x = "Treated account-months", y = NULL)
+
+top / bottom + plot_layout(heights = c(1.35, 1))
+```
+
+Read the lower panel carefully. In the first specification those `r nk(outside)` rows are not
+missing; they are present and doing the wrong job. Removing them turns a wrong job into no job,
+which fixes the estimate at the cost of the observations.
+
+Every treated account survives the cut: `r nk(uniqueN(tr$SK_ID_PREV))` before,
+`r nk(uniqueN(d[treated == 1 & k %between% c(-8, 12)]$SK_ID_PREV))` after. What goes is their
+history. The average treated account contributes
+`r n0(nrow(tr) / uniqueN(tr$SK_ID_PREV), 1)` months to the first regression and
+`r n0(inside / uniqueN(d[treated == 1 & k %between% c(-8, 12)]$SK_ID_PREV), 1)` to the second.
+
+The discarded months are the ones furthest from the event, which is where a long-run effect
+would show up, and the stretch you would need to check whether the account was already drifting
+a year earlier. The specification is fixed and the question got smaller.
+
+::: {.callout-note}
+## Dropping them is a diagnosis, not the fix
+Deleting half the treated observations to make a chart behave is not a repair. Those rows carry
+real information about the same accounts, and dropping them changes what the estimate covers.
+
+The fix is to stop them acting as a baseline while keeping them in the sample.
+[Chapter 2](02-reference-category.qmd) does that.
+:::
+
+So far this has nothing to do with staggered adoption. It is a specification error that would
+appear in a panel where everyone was treated on the same day. The staggering problem comes
+later, it is harder to see, and it does not announce itself with a pre-period like this one.
+
+```{r}
+#| output: asis
+#| echo: false
+source_note("01-first-attempt.qmd")
+```

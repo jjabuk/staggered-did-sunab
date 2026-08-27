@@ -1,0 +1,133 @@
+---
+title: "Closing it by how you build the sample"
+subtitle: "One cohort at a time, against accounts that were never treated"
+---
+
+```{r}
+#| label: setup
+#| include: false
+source("R/_common.R")
+d <- panel()
+
+never <- d[treated == 0]
+co <- unique(d[treated == 1, .(SK_ID_PREV, cohort)])[, .N, by = cohort][order(cohort)]
+MIN_COHORT <- 50L
+big <- co[N >= MIN_COHORT]
+```
+
+> **Chapter question:** can the sample be built so the bad comparison cannot happen?
+
+[Chapter 4](04-forbidden-comparison.qmd) put a number on the damage: a quarter of the weight on
+a comparison that points the wrong way. The cheapest response is not a better estimator, but to
+stop offering the estimator that comparison.
+
+## The rule
+
+A treated account should never appear in another cohort's control group. Enforcing that means
+giving up on estimating everything at once:
+
+```{r}
+#| echo: true
+# For each cohort, one regression: that cohort against accounts whose limit
+# was never raised, over a window around that cohort's own event month.
+res <- rbindlist(lapply(big$cohort, function(cc) {
+  s <- rbind(d[cohort == cc], never)                     # never-treated only
+  s <- s[MONTHS_BALANCE %between% c(cc - 7, cc + 12)]    # around this event
+  s[, post := as.integer(cohort == cc & MONTHS_BALANCE >= cc)]
+
+  m <- feols(dpd30 ~ post | SK_ID_PREV + MONTHS_BALANCE,
+             data = s, cluster = ~SK_ID_PREV, notes = FALSE)
+  data.table(cohort = cc, est = 100 * coef(m)[["post"]],
+             se = 100 * se(m)[["post"]], n = big[cohort == cc]$N)
+}))
+```
+
+`r nrow(big)` regressions instead of one. Every control group comes from the
+`r nk(uniqueN(never$SK_ID_PREV))` accounts whose limit never moved, so no treated account ever
+stands in for another.
+
+Cohorts smaller than `r MIN_COHORT` accounts are left out. That drops
+`r n0(100 - 100 * sum(big$N) / sum(co$N), 1)`% of the treated population and it is not
+optional, since a cohort of `r n0(min(co$N), 0)` accounts cannot support its own regression.
+
+## What comes out
+
+```{r}
+#| label: fig-cohort-ests
+#| fig-cap: "One estimate per cohort, sized by how many accounts stand behind it."
+#| fig-height: 4.2
+wm <- weighted.mean(res$est, res$n)
+
+ggplot(res, aes(cohort, est, size = n)) +
+  geom_hline(yintercept = 0, colour = "grey45", linewidth = 0.5) +
+  geom_hline(yintercept = wm, colour = pal$main, linewidth = 0.7, linetype = "22") +
+  geom_point(colour = pal$accent, alpha = 0.65) +
+  annotate("text", x = min(res$cohort), y = wm, hjust = 0, vjust = -0.8, size = 3.2,
+           fontface = "bold", colour = pal$main,
+           label = sprintf("weighted average: %+.3f pp", wm)) +
+  scale_size_continuous(range = c(1.5, 9), name = "accounts",
+                        labels = label_number(big.mark = " ")) +
+  scale_y_continuous(labels = label_number(accuracy = 0.5, suffix = " pp")) +
+  labs(title = "Small cohorts are all over the place",
+       subtitle = paste(nrow(res), "cohorts, each estimated against never-treated accounts only"),
+       x = "Calendar month of the increase", y = "Effect on 30+ day delinquency",
+       caption = "Cohorts below 50 accounts are not estimated.")
+```
+
+The spread runs from `r n1(min(res$est))` to `r n1(max(res$est))` pp. Most of that is noise in
+cohorts of sixty accounts, and the chart shows it: the wild points are the small ones.
+
+## Now the aggregation matters
+
+Forty-six numbers have to become one, and the choice is not innocent.
+
+```{r}
+#| label: tbl-agg
+#| tbl-cap: "The same cohort estimates, aggregated three ways"
+data.table(
+  `Aggregation` = c("weighted by cohort size", "unweighted mean of cohorts", "median cohort"),
+  `Estimate` = c(n1(weighted.mean(res$est, res$n)), n1(mean(res$est)), n1(median(res$est))),
+  `What it answers` = c("effect on a typical treated account",
+                        "effect on a typical cohort",
+                        "the middle cohort, robust to the small ones"))
+```
+
+Weighting by cohort size gives `r n1(weighted.mean(res$est, res$n))` pp. Treating every cohort
+equally gives `r n1(mean(res$est))` pp, the wrong sign, because forty small noisy cohorts
+outvote six large ones.
+
+::: {.callout-important}
+## Removing the bad comparisons does not finish the job
+The forbidden comparison is gone. Every number above comes from a treated cohort held against
+accounts that were never treated, which is what [chapter 4](04-forbidden-comparison.qmd) said
+was missing.
+
+The answer still moves by more than the effect itself depending on how you average. A staggered
+design involves two decisions, which comparisons are allowed and how they are weighted, and
+fixing the first leaves the second open.
+:::
+
+## Where this leaves us
+
+```{r}
+#| label: tbl-sofar
+#| tbl-cap: "Every estimate in this repository so far"
+data.table(
+  Chapter = c("1. as written", "2. endpoints binned", "5. cohort by cohort, size-weighted"),
+  Estimate = c("-0.369 pp", "+0.074 pp", n1(weighted.mean(res$est, res$n))),
+  `Bad comparisons?` = c("yes", "yes", "none"),
+  `Weighting` = c("implicit", "implicit", "chosen, by cohort size"))
+```
+
+Construction is the cheap fix and it goes a long way. It does not answer the weighting question,
+and it gives no standard error for the aggregate that accounts for estimating forty-six things
+and averaging them.
+
+[The next chapter](06-fix-by-estimator.qmd) covers an estimator that does both: the same
+restriction on comparisons, plus a weighting scheme with an argument behind it, in one call.
+
+```{r}
+#| output: asis
+#| echo: false
+source_note("05-fix-by-construction.qmd")
+```

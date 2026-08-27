@@ -1,0 +1,169 @@
+---
+title: "The wall you hit at 3.7 million rows"
+subtitle: "One column per cohort per period, and 16 GB that is not enough"
+---
+
+```{r}
+#| label: setup
+#| include: false
+source("R/_common.R")
+d <- panel()
+
+tr <- d[treated == 1]
+n_rows <- nrow(d)
+n_coh  <- uniqueN(tr$cohort)
+n_rel  <- uniqueN(tr$k)
+n_col  <- n_coh * n_rel
+cells  <- as.numeric(n_col) * as.numeric(n_rows)
+gb     <- cells * 8 / 1024^3
+```
+
+> **Chapter question:** why does the textbook estimator fail to run, and what can be given up safely?
+
+Every chapter so far has been about which comparisons the estimator makes. This one is about
+whether it runs at all.
+
+## The arithmetic
+
+`sunab()` does what [chapter 6](06-fix-by-estimator.qmd) described: it estimates an effect for
+every combination of cohort and relative period. To do that it builds an indicator column for
+each combination.
+
+```{r}
+#| label: tbl-size
+#| tbl-cap: "What the design matrix looks like before anything is done about it"
+data.table(
+  Quantity = c("Rows in the panel", "Distinct cohorts", "Distinct relative periods",
+               "Interaction columns", "Cells in the dense matrix", "At 8 bytes each"),
+  Value = c(nk(n_rows), nk(n_coh), nk(n_rel), nk(n_col),
+            nk(round(cells)), paste(n0(gb, 1), "GB")))
+```
+
+`r n0(gb, 0)` GB, on a 16 GB machine. Three orders of magnitude out, not a tight fit.
+
+::: {.callout-note}
+## A small sign that you are in the wrong regime
+Multiplying those two counts in R overflows a 32-bit integer and returns `NA`. If the size of
+your design matrix does not fit the type R uses for object lengths, closing a browser tab will
+not help.
+:::
+
+The dominant term is not the cohort count but `r n_rel`, the number of distinct relative
+periods, which on an untrimmed panel runs from `r n0(min(tr$k), 0)` to `r n0(max(tr$k), 0)`.
+Attack that first. Most write-ups do not mention it.
+
+## Three levers
+
+```{r}
+#| label: tbl-levers
+#| tbl-cap: "Each reduction, and what it does to the column count"
+lev <- data.table(
+  Step = c("no reductions",
+           "never-treated coded Inf",
+           "+ cohorts binned to half-years",
+           "+ relative period trimmed to [-8, 12]"),
+  Columns = c(nk(n_col),
+              nk(n_col),
+              nk(uniqueN(ceiling(tr$cohort / 6) * 6) * n_rel),
+              nk(uniqueN(ceiling(tr$cohort / 6) * 6) * 21)),
+  `What it costs` = c("—",
+                      "nothing at all",
+                      "precision on cohort timing",
+                      "the long-run tail of the effect"))
+lev
+```
+
+**Coding the never-treated as `Inf`** is free. With a finite sentinel such as `9999`, `fixest`
+computes a relative period for every never-treated observation too, one distinct value for each
+of the `r uniqueN(d[treated == 0]$MONTHS_BALANCE)` calendar months they appear in, and each
+becomes a column. On this panel that adds little to an already impossible number. On a panel
+with a narrow window it can be most of the problem.
+
+**Binning cohorts** trades precision for size. Sun and Abraham weight by cohort share, so
+coarser cohorts blur *when* accounts were treated, not *whether* the weighting is right. It
+costs precision, not consistency.
+
+**Trimming the relative period** is the big one, `r nk(n_rel)` down to 21, and it carries a real
+cost: you stop estimating anything about the far tail. Since
+[chapter 2](02-reference-category.qmd) that tail has been in an endpoint bin anyway, so here it
+changes little. On a question about long-run effects it would change everything.
+
+## What actually happened
+
+Not a clean derivation, but a log of attempts.
+
+```{r}
+#| label: tbl-attempts
+#| tbl-cap: "Configurations tried, in order"
+data.table(
+  Configuration = c("full panel, 67 cohorts, no trim",
+                    "quarterly cohorts, 25% of controls, no trim",
+                    "quarterly cohorts, 25% of controls, trimmed",
+                    "half-year cohorts, 10% of controls, trimmed",
+                    "half-year cohorts, 25% of controls, trimmed to [-6, 8]",
+                    "yearly cohorts, 25% of controls, trimmed to [-6, 8]"),
+  Result = c("out of memory", "out of memory",
+             "out of memory, in the aggregation step",
+             "+0.1202 pp", "+0.1198 pp", "+0.0977 pp"))
+```
+
+Three failures before anything ran. The third one is instructive: the regression itself fitted,
+and `summary(m, agg = "att")` then rebuilt the model matrix to aggregate and died there. A
+model object in memory is no guarantee you can get an answer out of it.
+
+The two configurations that agree, `r n1(0.1202)` and `r n1(0.1198)` pp, differ in both cohort
+binning and control share. The third, `r n1(0.0977)` pp, uses yearly cohorts and sits
+noticeably lower. This is the precision cost of binning showing up in the estimate, and the
+reason the published run uses half-years.
+
+## The measured result
+
+```{r}
+#| label: tbl-final
+#| tbl-cap: "The configuration this repository publishes"
+data.table(
+  Quantity = c("Interaction columns", "Rows entering the regression",
+               "Peak resident memory", "Wall time", "Estimate"),
+  `Without reductions` = c(nk(n_col), nk(n_rows), paste(n0(gb, 0), "GB (implied)"),
+                           "did not run", "—"),
+  `As published` = c(nk(uniqueN(ceiling(tr$cohort / 6) * 6) * 21), nk(544792),
+                     "5.45 GB", "11 seconds", "+0.120 pp"))
+```
+
+`r n0(gb / 5.45, 0)` times less memory, and the answer agrees with the two independent
+approaches in [chapters 2](02-reference-category.qmd) and
+[5](05-fix-by-construction.qmd).
+
+::: {.callout-important}
+## This is a modelling decision, not an infrastructure one
+Filing all of this under "engineering" and moving on would be a mistake. Every lever above
+changes the estimand or its precision:
+
+- cohort binning changes how finely the weights are computed;
+- period trimming changes which part of the effect is being estimated;
+- control sampling changes the standard errors.
+
+These are not neutral optimisations. They belong in the write-up next to the specification: a
+reader reproducing the number needs them as much as the formula. The version of this analysis
+that fits on the machine **is** the analysis.
+:::
+
+## What a bigger machine would not fix
+
+More memory buys a wider window and finer cohorts. It does not answer the question
+[chapter 5](05-fix-by-construction.qmd) raised, how much weight each cohort should carry, and
+it does not make a cohort of `r n0(min(unique(d[treated == 1, .(SK_ID_PREV, cohort)])[, .N, by = cohort]$N), 0)`
+accounts informative.
+
+The binding constraint on this estimate is not the hardware. It is that
+`r nk(uniqueN(tr$SK_ID_PREV))` treated accounts spread over `r n_coh` cohorts leaves some of
+those cohorts with almost nothing in them.
+
+Whether the three approaches agree closely enough to report a single number is
+[the next chapter](08-do-they-agree.qmd).
+
+```{r}
+#| output: asis
+#| echo: false
+source_note("07-memory.qmd")
+```

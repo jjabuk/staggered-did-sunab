@@ -1,0 +1,392 @@
+[
+  {
+    "objectID": "index.html",
+    "href": "index.html",
+    "title": "When did the limit go up, and does it matter?",
+    "section": "",
+    "text": "Overview\nA lender raises credit limits, but not on the same date for everybody. In this panel 13,819 accounts get an increase spread across 67 different months, and 69,945 accounts never get one at all.\nThe staggering is the subject here. A two-way fixed effects event study looks like the obvious way to trace the effect over time, but on data like this it ends up comparing some treated accounts against other treated accounts. Sometimes that is harmless. Sometimes it flips the sign.\nFigure 1: The same model, twice. The only difference is what happens to observations outside the window.\nThe red line says arrears fell, and says it before the increase as well as after. The blue line is the same regression with one thing changed: observations further than the window from their own event are put in endpoint bins instead of being left in the omitted category.\n226,129 of 452,852 treated account-months sit outside that window. In the first specification every one of them is acting as a control.\nThat one specification choice moves the estimate by 0.44 pp, and it turns out to be the largest correction in the whole repository. The staggered-adoption problem the title promises is real, it takes six chapters to pin down, and it moves the number by roughly a tenth of that.\nBoth are worth knowing. Only one of them is the reason people cite Goodman-Bacon.",
+    "crumbs": [
+      "Overview"
+    ]
+  },
+  {
+    "objectID": "index.html#where-it-ends-up",
+    "href": "index.html#where-it-ends-up",
+    "title": "When did the limit go up, and does it matter?",
+    "section": "Where it ends up",
+    "text": "Where it ends up\n\n\n\nRoute\nEstimate\n\n\n\n\nthe specification as first written\n-0.369 pp\n\n\nendpoints binned (chapter 2)\n+0.074 pp\n\n\ncohort by cohort, never-treated controls (chapter 5)\n+0.104 pp\n\n\nSun and Abraham (chapter 6)\n+0.120 pp\n\n\n\nA limit increase raises the chance of falling 30+ days behind by about a tenth of a percentage point over the following year. The last three rows rest on progressively stronger arguments and land within 0.05 pp of each other; the first one is on the wrong side of zero.\nChapter 9 explains what that number still assumes, which is more than the agreement between the last three rows suggests.",
+    "crumbs": [
+      "Overview"
+    ]
+  },
+  {
+    "objectID": "index.html#the-chapters",
+    "href": "index.html#the-chapters",
+    "title": "When did the limit go up, and does it matter?",
+    "section": "The chapters",
+    "text": "The chapters\n\n\n\nChapter\nWhat it adds\n\n\n\n\n1\nthe specification anyone writes first, and what it returns\n\n\n2\nwhat the omitted category actually contains\n\n\n3\nsixty-seven cohorts, and the comparisons they imply\n\n\n4\nalready-treated accounts used as controls\n\n\n5\nruling it out when you build the sample\n\n\n6\nruling it out with Sun and Abraham\n\n\n7\nwhy the estimator will not fit in 16 GB, and what to give up\n\n\n8\nwhether the three routes land in the same place, and which to report\n\n\n9\nwhat is still wrong when everything above is right\n\n\n\nThis is a companion to Does raising a credit limit cause delinquency?, which establishes the average effect and stops where this one starts: it takes a timing profile as a diagnostic and says, correctly, that reading one properly is a separate method.\nThe data is not redistributable, so it is not in the repository. R/00-download.R and R/01-build.R rebuild the exact panel from the Home Credit Default Risk competition files.\n\n\n\n\n\n\nWhere this chapter’s code lives\n\n\n\n\n\nEverything above runs from index.qmd. Shared setup &lt;80&gt;&lt;94&gt; the data loader, the plot theme and the inline formatters &lt;80&gt;&lt;94&gt; is in R/_common.R. The panel itself is built by R/01-build.R.",
+    "crumbs": [
+      "Overview"
+    ]
+  },
+  {
+    "objectID": "01-first-attempt.html",
+    "href": "01-first-attempt.html",
+    "title": "1  The event study you would write first",
+    "section": "",
+    "text": "1.1 The specification anyone writes\nA single average tells you the limit increase moved arrears, but not when. The timing carries most of the evidence. An effect that shows up the month before the increase is selection; one that shows up three months after and grows is a mechanism.\nSo instead of one coefficient, estimate one per month around the event.\n# One dummy per month from the account's own increase, k = -8 .. 12.\n# Month -1 is left out as the baseline: every other coefficient is read\n# against the month before the limit went up.\net &lt;- event_terms(d, lo = -8L, hi = 12L, ref = -1L)\n\nnaive &lt;- feols(\n  as.formula(paste(\"dpd30 ~\", paste(et$terms, collapse = \" + \"),\n                   \"| SK_ID_PREV + MONTHS_BALANCE\")),\n  data = d, cluster = ~SK_ID_PREV)\nAccount fixed effects, calendar-month fixed effects, standard errors clustered on the account. A standard setup that would pass a review without comment.\nFigure 1.1: The profile as written. The shaded region is before the increase.\nRead it and the finding is that raising a limit reduces arrears by around 0.37 pp. Read it more carefully and it is worse than that: the same reduction is already there eight months before the increase, at -0.408 pp with t = -8.8.",
+    "crumbs": [
+      "<span class='chapter-number'>1</span>  <span class='chapter-title'>The event study you would write first</span>"
+    ]
+  },
+  {
+    "objectID": "01-first-attempt.html#the-specification-anyone-writes",
+    "href": "01-first-attempt.html#the-specification-anyone-writes",
+    "title": "1  The event study you would write first",
+    "section": "",
+    "text": "The pre-period is the tell\n\n\n\nA causal story has to explain why the effect starts when the treatment does. This profile has no such point: it is flat and negative across the whole window, and month zero is not special.\nWhen that happens, suspect the specification before the world.",
+    "crumbs": [
+      "<span class='chapter-number'>1</span>  <span class='chapter-title'>The event study you would write first</span>"
+    ]
+  },
+  {
+    "objectID": "01-first-attempt.html#what-is-in-the-baseline",
+    "href": "01-first-attempt.html#what-is-in-the-baseline",
+    "title": "1  The event study you would write first",
+    "section": "1.2 What is in the baseline",
+    "text": "1.2 What is in the baseline\nEvery coefficient here is read against the omitted category, meaning the observations that carry none of the k dummies. So the question is what that category holds.\nIt holds two things. Never-treated accounts, which is intended. And every treated account-month outside the window, which is not.\n\ntr &lt;- d[treated == 1]\nwindow_ &lt;- tr[, .(rows = .N), by = .(position = fifelse(k &lt; -8, \"before the window\",\n                                              fifelse(k &gt; 12, \"after the window\", \"inside\")))]\nwindow_[, share := 100 * rows / sum(rows)]\n\n\n\n\nTable 1.1: Where treated account-months actually sit, relative to their own increase\n\n\n\n            Position Account-months  Share\n              &lt;char&gt;         &lt;char&gt; &lt;char&gt;\n1:            inside        226,723  50.1%\n2: before the window        127,592  28.2%\n3:  after the window         98,537  21.8%\n\n\n\n\nHalf the treated data is outside the window. These accounts are observed from -92 to 69 months around their own event, and the window covers twenty-one of those.\n\n\n\n\n\n\n\n\nFigure 1.2: Every treated account-month, by distance from its own limit increase.",
+    "crumbs": [
+      "<span class='chapter-number'>1</span>  <span class='chapter-title'>The event study you would write first</span>"
+    ]
+  },
+  {
+    "objectID": "01-first-attempt.html#why-that-reverses-the-sign",
+    "href": "01-first-attempt.html#why-that-reverses-the-sign",
+    "title": "1  The event study you would write first",
+    "section": "1.3 Why that reverses the sign",
+    "text": "1.3 Why that reverses the sign\nThose 226,129 rows are not a neutral addition to the baseline. They are treated accounts, and treated accounts in this book are the healthy ones:\n\n\n\nTable 1.2: 30+ day delinquency among the observations acting as the baseline\n\n\n\n               In the baseline Account-months 30+ dpd\n                        &lt;char&gt;         &lt;char&gt;  &lt;char&gt;\n1:      never-treated accounts      3,242,230  1.669%\n2: treated, outside the window        226,129  0.264%\n\n\n\n\nThe intended baseline runs at 1.67% delinquency. The accidental one runs at 0.264%, six times lower. Mixing them drags the comparison point down, and every coefficient measured against it moves down with it. Hence the flat negative shelf on the chart.\nThe claim is checkable. Drop those rows and nothing else changes:\n\ntrimmed &lt;- d[treated == 0 | k %between% c(-8, 12)]\net2 &lt;- event_terms(trimmed)\nrefit &lt;- feols(as.formula(paste(\"dpd30 ~\", paste(et2$terms, collapse = \" + \"),\n                                \"| SK_ID_PREV + MONTHS_BALANCE\")),\n               data = trimmed, cluster = ~SK_ID_PREV)\np2 &lt;- data.table(k = et2$ks, est = 100 * coef(refit)[et2$terms])\n\n\n\n\nTable 1.3: The same specification, with and without the out-of-window rows\n\n\n\n                               Sample Pre-period mean (k -8..-2)\n                               &lt;char&gt;                     &lt;char&gt;\n1:                         as written                     -0.459\n2: out-of-window treated rows removed                     +0.013\n   Post-period mean (k 1..12)\n                       &lt;char&gt;\n1:                     -0.369\n2:                     +0.136\n\n\n\n\nThe pre-period goes to +0.013 pp and the post-period turns positive. Same data, same model, same fixed effects. The only difference is which rows were allowed to serve as the comparison.\n\n\n\n\n\n\n\n\nFigure 1.3: What removing those rows buys, and what it costs.\n\n\n\n\n\nRead the lower panel carefully. In the first specification those 226,129 rows are not missing; they are present and doing the wrong job. Removing them turns a wrong job into no job, which fixes the estimate at the cost of the observations.\nEvery treated account survives the cut: 13,819 before, 13,819 after. What goes is their history. The average treated account contributes 32.8 months to the first regression and 16.4 to the second.\nThe discarded months are the ones furthest from the event, which is where a long-run effect would show up, and the stretch you would need to check whether the account was already drifting a year earlier. The specification is fixed and the question got smaller.\n\n\n\n\n\n\nDropping them is a diagnosis, not the fix\n\n\n\nDeleting half the treated observations to make a chart behave is not a repair. Those rows carry real information about the same accounts, and dropping them changes what the estimate covers.\nThe fix is to stop them acting as a baseline while keeping them in the sample. Chapter 2 does that.\n\n\nSo far this has nothing to do with staggered adoption. It is a specification error that would appear in a panel where everyone was treated on the same day. The staggering problem comes later, it is harder to see, and it does not announce itself with a pre-period like this one.\n\n\n\n\n\n\nWhere this chapter’s code lives\n\n\n\n\n\nEverything above runs from 01-first-attempt.qmd. Shared setup &lt;80&gt;&lt;94&gt; the data loader, the plot theme and the inline formatters &lt;80&gt;&lt;94&gt; is in R/_common.R. The panel itself is built by R/01-build.R.",
+    "crumbs": [
+      "<span class='chapter-number'>1</span>  <span class='chapter-title'>The event study you would write first</span>"
+    ]
+  },
+  {
+    "objectID": "02-reference-category.html",
+    "href": "02-reference-category.html",
+    "title": "2  What the reference category contains",
+    "section": "",
+    "text": "2.1 Give them their own dummy\nChapter 1 ended with a repair that works and costs half the treated observations. There is a version that costs nothing.\nThe problem was not that those rows exist. They carried no event-time dummy, so the regression had nowhere to put them except the baseline. Give them one.\n# Everything at or beyond the window edges is pushed into a single endpoint bin.\n# Nothing leaves the sample; the far-out months simply stop being the baseline.\nd[, kb := fifelse(is.na(k), NA_integer_, pmax(pmin(as.integer(k), hi), lo))]\n\nks &lt;- setdiff(lo:hi, -1L)\nfor (kk in ks) d[, paste0(\"b\", kk - lo) := as.integer(!is.na(kb) & kb == kk)]\nbt &lt;- paste0(\"b\", ks - lo)\n\nbinned &lt;- feols(\n  as.formula(paste(\"dpd30 ~\", paste(bt, collapse = \" + \"),\n                   \"| SK_ID_PREV + MONTHS_BALANCE\")),\n  data = d, cluster = ~SK_ID_PREV)\nTable 2.1: Three ways to handle the same rows\n\n\n\n                Specification Treated rows in the sample Pre-period (k -8..-2)\n                       &lt;char&gt;                     &lt;char&gt;                &lt;char&gt;\n1:                 as written                    452,852                -0.459\n2: out-of-window rows dropped                    226,723                +0.013\n3:           endpoints binned                    452,852                +0.035\n   Post-period (k 1..12)\n                  &lt;char&gt;\n1:                -0.369\n2:                +0.136\n3:                +0.074\nBinning lands in the same place as dropping and keeps every row. It is the standard treatment for this in applied work.\nFigure 2.1: The corrected profile. The two hollow points are bins, not months.",
+    "crumbs": [
+      "<span class='chapter-number'>2</span>  <span class='chapter-title'>What the reference category contains</span>"
+    ]
+  },
+  {
+    "objectID": "02-reference-category.html#the-bins-are-not-decoration",
+    "href": "02-reference-category.html#the-bins-are-not-decoration",
+    "title": "2  What the reference category contains",
+    "section": "2.2 The bins are not decoration",
+    "text": "2.2 The bins are not decoration\nAn endpoint bin is a coefficient like any other, and the one on the left is the largest number on the chart: +1.035 pp, t = 19.7.\nNine or more months before their increase, these accounts were running a full percentage point higher on delinquency than in the month before it.\n\n\n\n\n\n\nThe pre-period is not flat, it is converging\n\n\n\nLook at the months between the bin and the baseline: +0.124, +0.066, +0.040, +0.018, +0.001, -0.011 pp. The first two are significant (t = 3.6 and 2.6); the rest are not.\nThis is a trajectory rather than noise. These accounts improve as they approach the month their limit goes up, which is what you would expect from a lender that raises limits for customers who have recently been paying on time.\nThe broken specification hid this. With the far-out months sitting in the baseline, the whole profile was shifted down onto a shelf and the approach to zero was invisible.\n\n\n\n\n\n\n\n\n\n\nFigure 2.2: The run-up to the increase, on its own scale.",
+    "crumbs": [
+      "<span class='chapter-number'>2</span>  <span class='chapter-title'>What the reference category contains</span>"
+    ]
+  },
+  {
+    "objectID": "02-reference-category.html#what-the-baseline-holds-now",
+    "href": "02-reference-category.html#what-the-baseline-holds-now",
+    "title": "2  What the reference category contains",
+    "section": "2.3 What the baseline holds now",
+    "text": "2.3 What the baseline holds now\n\n\n\nTable 2.2: The omitted category, before and after\n\n\n\n      Specification Never-treated account-months Treated account-months\n             &lt;char&gt;                       &lt;char&gt;                 &lt;char&gt;\n1:       as written                    3,242,230                226,129\n2: endpoints binned                    3,242,230                 13,819\n                              What it means\n                                     &lt;char&gt;\n1:  half the treated data acts as a control\n2: one month per treated account, by design\n\n\n\n\nThe baseline is now what it was always supposed to be: never-treated accounts, plus each treated account in the single month before its own increase. Every other treated observation carries a dummy that says where it sits relative to the event.\n\n\n\n\n\n\nThe rule\n\n\n\nAn omitted category is never empty. When you leave a level out of a set of dummies, everything that matches none of the remaining levels falls into it, and the regression does not report what landed there.\nBefore reading a coefficient, count the rows in the baseline and check what they are. Two lines of code here, and it reversed the sign of the finding.",
+    "crumbs": [
+      "<span class='chapter-number'>2</span>  <span class='chapter-title'>What the reference category contains</span>"
+    ]
+  },
+  {
+    "objectID": "02-reference-category.html#what-this-chapter-did-not-fix",
+    "href": "02-reference-category.html#what-this-chapter-did-not-fix",
+    "title": "2  What the reference category contains",
+    "section": "2.4 What this chapter did not fix",
+    "text": "2.4 What this chapter did not fix\nThe profile now behaves, and it is still not trustworthy.\nEvery comparison so far has been treated-against-baseline, with all treated accounts pooled together as though they were one group. They are not. They got their increases in 67 different months, and a two-way model handles that by quietly comparing some of them against each other.\nThat is a different problem, it does not show up in a pre-period chart, and it is the next chapter.\n\n\n\n\n\n\nWhere this chapter’s code lives\n\n\n\n\n\nEverything above runs from 02-reference-category.qmd. Shared setup &lt;80&gt;&lt;94&gt; the data loader, the plot theme and the inline formatters &lt;80&gt;&lt;94&gt; is in R/_common.R. The panel itself is built by R/01-build.R.",
+    "crumbs": [
+      "<span class='chapter-number'>2</span>  <span class='chapter-title'>What the reference category contains</span>"
+    ]
+  },
+  {
+    "objectID": "03-cohorts.html",
+    "href": "03-cohorts.html",
+    "title": "3  Accounts do not all start together",
+    "section": "",
+    "text": "3.1 The cohorts\nEverything so far has treated the 13,819 accounts as one group that had something done to it. They are not one group. They are 67 groups, and the only thing separating them is when.\n# A cohort is the set of accounts whose limit was first raised in the same\n# calendar month. Never-treated accounts carry cohort = Inf and form none.\ncohorts &lt;- unique(d[treated == 1, .(SK_ID_PREV, cohort)])[, .(accounts = .N), by = cohort]\nTable 3.1: The treated population, split by when the increase happened\n\n\n\n                   Quantity          Value\n                     &lt;char&gt;         &lt;char&gt;\n1:                  Cohorts             67\n2:     Event months covered      -70 to -4\n3:          Smallest cohort    10 accounts\n4:            Median cohort    61 accounts\n5:           Largest cohort 1,058 accounts\n6: Share in the ten largest          53.7%\n7:   Never-treated accounts         69,945\nFigure 3.1: Every cohort, by when it was treated and how many accounts it holds.\nThe spread matters. It is the reason the previous two chapters were only warm-ups.",
+    "crumbs": [
+      "<span class='chapter-number'>3</span>  <span class='chapter-title'>Accounts do not all start together</span>"
+    ]
+  },
+  {
+    "objectID": "03-cohorts.html#what-a-two-way-model-does-with-that",
+    "href": "03-cohorts.html#what-a-two-way-model-does-with-that",
+    "title": "3  Accounts do not all start together",
+    "section": "3.2 What a two-way model does with that",
+    "text": "3.2 What a two-way model does with that\nA two-way fixed effects regression looks like it compares treated against untreated. With one treatment date, it does. With 67 of them it computes every two-by-two comparison the data allows and averages them.\nTwo cohorts, treated in different months, offer three stretches of calendar time.\n\n\n\n\n\n\n\n\nFigure 3.2: Two cohorts, and the periods a two-by-two comparison can be built from.\n\n\n\n\n\nIn the first stretch neither cohort has been treated, so there is nothing to compare. In the second, A has been treated and B has not, so B is a perfectly good control. In the third, both have been treated, and using either as the other’s control means comparing one treated group against another.\nThe third stretch exists for every pair of cohorts with different dates.\n\n\n\nTable 3.2: How many two-by-two comparisons the data offers\n\n\n\n                   Kind of comparison  Count\n                               &lt;char&gt; &lt;char&gt;\n1: a cohort against the never-treated     67\n2:    a cohort against another cohort  2,211\n                                            Clean?\n                                            &lt;char&gt;\n1:                                     yes, always\n2: only while the second cohort is still untreated\n\n\n\n\n2,211 cohort pairs, each contributing a comparison that is fine in one stretch of time and not in another. The regression does not ask which is which. It takes the weighted average.\n\n\n\n\n\n\nNone of this shows up in a coefficient\n\n\n\nThis is the difficulty with staggered timing. The specification error in chapter 1 announced itself with a pre-period half a percentage point below zero, visible on the chart.\nThis one does not. The output looks identical, the standard errors look fine, and the pre-period can be flat while the post-period average is a blend that includes comparisons pointing the wrong way.\nSeeing it means taking the estimator apart, which is what the next chapter does.",
+    "crumbs": [
+      "<span class='chapter-number'>3</span>  <span class='chapter-title'>Accounts do not all start together</span>"
+    ]
+  },
+  {
+    "objectID": "03-cohorts.html#where-this-data-sits-on-the-risk",
+    "href": "03-cohorts.html#where-this-data-sits-on-the-risk",
+    "title": "3  Accounts do not all start together",
+    "section": "3.3 Where this data sits on the risk",
+    "text": "3.3 Where this data sits on the risk\nNot every staggered panel is in trouble. The damage depends on how much weight those comparisons carry, which depends on the shape of the cohorts.\n\n\n\n\n\n\n\n\nFigure 3.3: How much of the calendar each cohort spends already treated.\n\n\n\n\n\nEarly cohorts are small but long-lived: an account raised in month -70 sits in the panel for years afterwards, treated the whole time, while 9,339 accounts get their increase in the last twenty months and could use it as a control.\nThe next chapter shows what this does to the number.\n\n\n\n\n\n\nWhere this chapter’s code lives\n\n\n\n\n\nEverything above runs from 03-cohorts.qmd. Shared setup &lt;80&gt;&lt;94&gt; the data loader, the plot theme and the inline formatters &lt;80&gt;&lt;94&gt; is in R/_common.R. The panel itself is built by R/01-build.R.",
+    "crumbs": [
+      "<span class='chapter-number'>3</span>  <span class='chapter-title'>Accounts do not all start together</span>"
+    ]
+  },
+  {
+    "objectID": "04-forbidden-comparison.html",
+    "href": "04-forbidden-comparison.html",
+    "title": "4  The comparison that should not happen",
+    "section": "",
+    "text": "4.1 Naming it\nChapter 3 left 2,211 cohort pairs, each usable in one stretch of calendar time and not in another. This chapter is about the stretch where it is not.\nTake a cohort raised in month −40 and one raised in month −20. After month −20 both are on raised limits. If the regression uses the first as a control for the second, it is asking:\nThe early cohort is not sitting still over those months. Their effect is still growing. Chapter 2 showed the profile climbing for at least a year after the event, so an account treated twenty months earlier is well up its own curve by then.\nSubtracting a rising control from a rising treated group leaves less than the truth. If the control is rising faster, because it is further along, the result comes out negative.",
+    "crumbs": [
+      "<span class='chapter-number'>4</span>  <span class='chapter-title'>The comparison that should not happen</span>"
+    ]
+  },
+  {
+    "objectID": "04-forbidden-comparison.html#naming-it",
+    "href": "04-forbidden-comparison.html#naming-it",
+    "title": "4  The comparison that should not happen",
+    "section": "",
+    "text": "did the late cohort’s arrears rise more, after their increase, than the early cohort’s did over the same months?",
+    "crumbs": [
+      "<span class='chapter-number'>4</span>  <span class='chapter-title'>The comparison that should not happen</span>"
+    ]
+  },
+  {
+    "objectID": "04-forbidden-comparison.html#watch-it-happen-on-data-where-the-answer-is-known",
+    "href": "04-forbidden-comparison.html#watch-it-happen-on-data-where-the-answer-is-known",
+    "title": "4  The comparison that should not happen",
+    "section": "4.2 Watch it happen on data where the answer is known",
+    "text": "4.2 Watch it happen on data where the answer is known\nThe easiest way to see this is to build the data yourself, so the true effect is whatever you set it to.\n\nset.seed(1)\n\n# 600 units, 50 periods. Two treated cohorts and a never-treated group.\nsim &lt;- CJ(id = 1:600, t = 1:50)\nsim[, cohort := fcase(id &lt;= 200, 12L, id &lt;= 400, 34L, default = 999L)]\nsim[, k := t - cohort]\nsim[, treated_now := as.integer(k &gt;= 0 & cohort &lt; 999)]\n\n# The truth we are planting: no effect before, then a rise of 0.05 per period.\nsim[, tau := fifelse(treated_now == 1, 0.05 * (k + 1), 0)]\nsim[, y := 1 + 0.3 * id / 600 + 0.02 * t + tau + rnorm(.N, 0, 0.5)]\n\ntruth &lt;- mean(sim[treated_now == 1]$tau)\n\n\n\n\n\n\n\n\n\nFigure 4.1: The effect each cohort is carrying, period by period. This is the truth, not an estimate.\n\n\n\n\n\nThe shaded region shows the problem. When the late cohort is treated, the early cohort already carries an effect of about 1.15 and is still climbing. Anything measured against it starts from behind.\n\n# Three ways of estimating the same thing.\nall_twfe  &lt;- feols(y ~ treated_now | id + t, data = sim)\n\ntwo_only  &lt;- feols(y ~ treated_now | id + t, data = sim[cohort &lt; 999])   # no clean controls\n\nper_cohort &lt;- rbindlist(lapply(c(12L, 34L), function(cc) {\n  s &lt;- sim[cohort %in% c(cc, 999L)]                                      # clean controls only\n  data.table(est = coef(feols(y ~ treated_now | id + t, data = s))[[1]],\n             n = uniqueN(s[cohort == cc]$id))\n}))\nclean &lt;- weighted.mean(per_cohort$est, per_cohort$n)\n\n\n\n\n\n\n\n\n\nFigure 4.2: Same simulated data, three estimators, one known answer.\n\n\n\n\n\nThree things come out of that chart.\nWith no clean controls the estimate is -0.103 against a truth of +0.833. Not merely too small: the wrong side of zero.\nPooling everything gives +0.395: right sign, less than half the truth. The never-treated group rescues the direction, and the forbidden comparisons still drag the magnitude down because they remain in the average.\nEstimating each cohort against never-treated accounts only gives +0.742. Close to the truth. The remaining gap is real rather than bias: the two cohorts are observed for different lengths after treatment, so their true effects differ.",
+    "crumbs": [
+      "<span class='chapter-number'>4</span>  <span class='chapter-title'>The comparison that should not happen</span>"
+    ]
+  },
+  {
+    "objectID": "04-forbidden-comparison.html#the-same-thing-on-the-real-panel",
+    "href": "04-forbidden-comparison.html#the-same-thing-on-the-real-panel",
+    "title": "4  The comparison that should not happen",
+    "section": "4.3 The same thing on the real panel",
+    "text": "4.3 The same thing on the real panel\nNo simulation needed to see it here. Take the largest late cohort and compare it two ways.\n\ntwo_by_two &lt;- function(control_ids, label) {\n  s &lt;- d[SK_ID_PREV %in% c(d[cohort == late]$SK_ID_PREV, control_ids) &\n           MONTHS_BALANCE &gt;= early]\n  s[, post := as.integer(cohort == late & MONTHS_BALANCE &gt;= late)]\n  m &lt;- feols(dpd30 ~ post | SK_ID_PREV + MONTHS_BALANCE, data = s, cluster = ~SK_ID_PREV)\n  data.table(comparison = label, est = 100 * coef(m)[[\"post\"]], se = 100 * se(m)[[\"post\"]])\n}\n\npair &lt;- rbind(\n  two_by_two(d[treated == 0]$SK_ID_PREV,      \"against never-treated accounts\"),\n  two_by_two(d[cohort == early]$SK_ID_PREV,   \"against a cohort treated 41 months earlier\"))\n\n\n\n\n\n\n\n\n\nFigure 4.3: One treated cohort, two choices of control.\n\n\n\n\n\n+0.080 pp against never-treated accounts, -0.076 pp against the cohort raised 41 months earlier. Same treated accounts, same calendar months, same model. Only the comparison group changed.",
+    "crumbs": [
+      "<span class='chapter-number'>4</span>  <span class='chapter-title'>The comparison that should not happen</span>"
+    ]
+  },
+  {
+    "objectID": "04-forbidden-comparison.html#the-name-for-this",
+    "href": "04-forbidden-comparison.html#the-name-for-this",
+    "title": "4  The comparison that should not happen",
+    "section": "4.4 The name for this",
+    "text": "4.4 The name for this\nThe general result is Goodman-Bacon’s. A two-way fixed effects estimate under staggered timing is a weighted average of every two-by-two comparison in the data, and the ones using already-treated units as controls can enter with negative weight when effects change over time. The estimate can then sit outside the range of every individual effect behind it.",
+    "crumbs": [
+      "<span class='chapter-number'>4</span>  <span class='chapter-title'>The comparison that should not happen</span>"
+    ]
+  },
+  {
+    "objectID": "04-forbidden-comparison.html#putting-a-number-on-the-weight",
+    "href": "04-forbidden-comparison.html#putting-a-number-on-the-weight",
+    "title": "4  The comparison that should not happen",
+    "section": "4.5 Putting a number on the weight",
+    "text": "4.5 Putting a number on the weight\nGoodman-Bacon’s result is not only a warning, it is an accounting identity: the TWFE estimate equals a weighted average of every two-by-two comparison, and the weights are computable. bacondecomp computes them.\n\nlibrary(bacondecomp)\n\nbacon_out &lt;- bacon(y ~ treated_now, data = as.data.frame(sim),\n                   id_var = \"id\", time_var = \"t\")\n\n                      type  weight  avg_est\n1 Earlier vs Later Treated 0.15068  0.56606\n2 Later vs Earlier Treated 0.23288 -0.53651\n3     Treated vs Untreated 0.61644  0.70490\n\n\n\n\n\nTable 4.1: Every comparison in the simulated panel, with its weight\n\n\n\n                 Comparison Weight Estimate Legitimate?\n                     &lt;char&gt; &lt;char&gt;   &lt;char&gt;      &lt;char&gt;\n1:     Treated vs Untreated  61.6%   +0.705         yes\n2: Later vs Earlier Treated  23.3%   -0.537          no\n3: Earlier vs Later Treated  15.1%   +0.566         yes\n\n\n\n\n\n\n\n\n\n\n\n\nFigure 4.4: Weight against estimate. The area of each box is that comparison’s contribution.\n\n\n\n\n\nThe forbidden block carries 23.3% of the weight and returns -0.537 when the truth is +0.833. Multiply out all three rows and you get 0.3949, the TWFE estimate to four decimal places, because the decomposition is an identity rather than an approximation.\nNote the middle row. Earlier vs Later Treated also compares two treated cohorts, and it is fine, because it uses the later cohort during the months when it is still untreated. The problem is not being a treated unit, but being one while serving as a control.\n\n\n\n\n\n\nThe same decomposition does not run on the real panel\n\n\n\nbacon() needs a balanced panel, and this one is 46% full. Restricting to the 7,761 accounts observed in every month makes it balanced, and it then exhausts 16 GB. Binning the cohorts to half-years did not help; cutting the sample to two thousand accounts did not either. Three attempts, no decomposition.\nThis is the same wall the estimator in chapter 6 runs into, and it gets a chapter of its own.\n\n\nThere are two ways out, and they intervene at different points rather than competing. You can build the sample so the comparison cannot happen (chapter 5), or keep the sample and change how the estimator weights what it finds (chapter 6).\n\n\n\n\n\n\nWhere this chapter’s code lives\n\n\n\n\n\nEverything above runs from 04-forbidden-comparison.qmd. Shared setup &lt;80&gt;&lt;94&gt; the data loader, the plot theme and the inline formatters &lt;80&gt;&lt;94&gt; is in R/_common.R. The panel itself is built by R/01-build.R.",
+    "crumbs": [
+      "<span class='chapter-number'>4</span>  <span class='chapter-title'>The comparison that should not happen</span>"
+    ]
+  },
+  {
+    "objectID": "05-fix-by-construction.html",
+    "href": "05-fix-by-construction.html",
+    "title": "5  Closing it by how you build the sample",
+    "section": "",
+    "text": "5.1 The rule\nChapter 4 put a number on the damage: a quarter of the weight on a comparison that points the wrong way. The cheapest response is not a better estimator, but to stop offering the estimator that comparison.\nA treated account should never appear in another cohort’s control group. Enforcing that means giving up on estimating everything at once:\n# For each cohort, one regression: that cohort against accounts whose limit\n# was never raised, over a window around that cohort's own event month.\nres &lt;- rbindlist(lapply(big$cohort, function(cc) {\n  s &lt;- rbind(d[cohort == cc], never)                     # never-treated only\n  s &lt;- s[MONTHS_BALANCE %between% c(cc - 7, cc + 12)]    # around this event\n  s[, post := as.integer(cohort == cc & MONTHS_BALANCE &gt;= cc)]\n\n  m &lt;- feols(dpd30 ~ post | SK_ID_PREV + MONTHS_BALANCE,\n             data = s, cluster = ~SK_ID_PREV, notes = FALSE)\n  data.table(cohort = cc, est = 100 * coef(m)[[\"post\"]],\n             se = 100 * se(m)[[\"post\"]], n = big[cohort == cc]$N)\n}))\n46 regressions instead of one. Every control group comes from the 69,945 accounts whose limit never moved, so no treated account ever stands in for another.\nCohorts smaller than 50 accounts are left out. That drops 5.3% of the treated population and it is not optional, since a cohort of 10 accounts cannot support its own regression.",
+    "crumbs": [
+      "<span class='chapter-number'>5</span>  <span class='chapter-title'>Closing it by how you build the sample</span>"
+    ]
+  },
+  {
+    "objectID": "05-fix-by-construction.html#what-comes-out",
+    "href": "05-fix-by-construction.html#what-comes-out",
+    "title": "5  Closing it by how you build the sample",
+    "section": "5.2 What comes out",
+    "text": "5.2 What comes out\n\n\n\n\n\n\n\n\nFigure 5.1: One estimate per cohort, sized by how many accounts stand behind it.\n\n\n\n\n\nThe spread runs from -1.692 to +0.733 pp. Most of that is noise in cohorts of sixty accounts, and the chart shows it: the wild points are the small ones.",
+    "crumbs": [
+      "<span class='chapter-number'>5</span>  <span class='chapter-title'>Closing it by how you build the sample</span>"
+    ]
+  },
+  {
+    "objectID": "05-fix-by-construction.html#now-the-aggregation-matters",
+    "href": "05-fix-by-construction.html#now-the-aggregation-matters",
+    "title": "5  Closing it by how you build the sample",
+    "section": "5.3 Now the aggregation matters",
+    "text": "5.3 Now the aggregation matters\nForty-six numbers have to become one, and the choice is not innocent.\n\n\n\nTable 5.1: The same cohort estimates, aggregated three ways\n\n\n\n                  Aggregation Estimate\n                       &lt;char&gt;   &lt;char&gt;\n1:    weighted by cohort size   +0.104\n2: unweighted mean of cohorts   -0.118\n3:              median cohort   +0.075\n                               What it answers\n                                        &lt;char&gt;\n1:         effect on a typical treated account\n2:                  effect on a typical cohort\n3: the middle cohort, robust to the small ones\n\n\n\n\nWeighting by cohort size gives +0.104 pp. Treating every cohort equally gives -0.118 pp, the wrong sign, because forty small noisy cohorts outvote six large ones.\n\n\n\n\n\n\nRemoving the bad comparisons does not finish the job\n\n\n\nThe forbidden comparison is gone. Every number above comes from a treated cohort held against accounts that were never treated, which is what chapter 4 said was missing.\nThe answer still moves by more than the effect itself depending on how you average. A staggered design involves two decisions, which comparisons are allowed and how they are weighted, and fixing the first leaves the second open.",
+    "crumbs": [
+      "<span class='chapter-number'>5</span>  <span class='chapter-title'>Closing it by how you build the sample</span>"
+    ]
+  },
+  {
+    "objectID": "05-fix-by-construction.html#where-this-leaves-us",
+    "href": "05-fix-by-construction.html#where-this-leaves-us",
+    "title": "5  Closing it by how you build the sample",
+    "section": "5.4 Where this leaves us",
+    "text": "5.4 Where this leaves us\n\n\n\nTable 5.2: Every estimate in this repository so far\n\n\n\n                              Chapter  Estimate Bad comparisons?\n                               &lt;char&gt;    &lt;char&gt;           &lt;char&gt;\n1:                      1. as written -0.369 pp              yes\n2:                2. endpoints binned +0.074 pp              yes\n3: 5. cohort by cohort, size-weighted    +0.104             none\n                Weighting\n                   &lt;char&gt;\n1:               implicit\n2:               implicit\n3: chosen, by cohort size\n\n\n\n\nConstruction is the cheap fix and it goes a long way. It does not answer the weighting question, and it gives no standard error for the aggregate that accounts for estimating forty-six things and averaging them.\nThe next chapter covers an estimator that does both: the same restriction on comparisons, plus a weighting scheme with an argument behind it, in one call.\n\n\n\n\n\n\nWhere this chapter’s code lives\n\n\n\n\n\nEverything above runs from 05-fix-by-construction.qmd. Shared setup &lt;80&gt;&lt;94&gt; the data loader, the plot theme and the inline formatters &lt;80&gt;&lt;94&gt; is in R/_common.R. The panel itself is built by R/01-build.R.",
+    "crumbs": [
+      "<span class='chapter-number'>5</span>  <span class='chapter-title'>Closing it by how you build the sample</span>"
+    ]
+  },
+  {
+    "objectID": "06-fix-by-estimator.html",
+    "href": "06-fix-by-estimator.html",
+    "title": "6  Closing it with the estimator",
+    "section": "",
+    "text": "6.1 What it does\nChapter 5 removed every forbidden comparison and left two things open: how to weight forty-six cohort estimates, and how to put a standard error on the result. Sun and Abraham’s estimator handles both inside one regression.\nThree steps.\nStep three is what chapter 5 left to judgement. Here it is part of the estimator, and the standard errors account for it.\n# Three reductions, all forced by memory rather than by method. The next\n# chapter is about why, and what each one costs.\nd[, coh := fifelse(is.finite(cohort), ceiling(cohort / COHORT_BIN) * COHORT_BIN, Inf)]\n\nctrl &lt;- unique(d[treated == 0]$SK_ID_PREV)\nkeep &lt;- c(unique(d[treated == 1]$SK_ID_PREV),\n          sample(ctrl, round(length(ctrl) * CTRL_SHARE)))\ns &lt;- d[SK_ID_PREV %in% keep]\ns &lt;- s[is.infinite(coh) | (MONTHS_BALANCE - coh) %between% WIN]\n\nsa &lt;- feols(dpd30 ~ sunab(coh, MONTHS_BALANCE, ref.p = -1) |\n              SK_ID_PREV + MONTHS_BALANCE,\n            data = s, cluster = ~SK_ID_PREV)\n\natt &lt;- summary(sa, agg = \"att\")\nTable 6.1: The aggregated effect on the treated\n\n\n\n                   Quantity     Value\n                     &lt;char&gt;    &lt;char&gt;\n1:          Sun-Abraham ATT +0.120 pp\n2:           Standard error     0.035\n3:                        t      3.43\n4:                  Cohorts        12\n5: Accounts in the estimate    20,813\nFigure 6.1: The interaction-weighted event study.",
+    "crumbs": [
+      "<span class='chapter-number'>6</span>  <span class='chapter-title'>Closing it with the estimator</span>"
+    ]
+  },
+  {
+    "objectID": "06-fix-by-estimator.html#what-it-does",
+    "href": "06-fix-by-estimator.html#what-it-does",
+    "title": "6  Closing it with the estimator",
+    "section": "",
+    "text": "Estimate an effect for every (cohort, relative period) pair separately. Not one coefficient per relative period, but one per cohort per relative period. Cohorts never touch each other.\nUse only clean controls. Never-treated accounts, or the not-yet-treated, depending on what the panel offers. Here it is the never-treated.\nAverage across cohorts with explicit weights, each cohort’s share of the treated population at that relative period.",
+    "crumbs": [
+      "<span class='chapter-number'>6</span>  <span class='chapter-title'>Closing it with the estimator</span>"
+    ]
+  },
+  {
+    "objectID": "06-fix-by-estimator.html#against-everything-before-it",
+    "href": "06-fix-by-estimator.html#against-everything-before-it",
+    "title": "6  Closing it with the estimator",
+    "section": "6.2 Against everything before it",
+    "text": "6.2 Against everything before it\n\n\n\n\n\n\n\n\nFigure 6.2: Every estimate this repository has produced.\n\n\n\n\n\nChapters 2, 5 and 6 land within 0.046 pp of each other. This is the usual outcome of doing the work, and rarely the one people expect: the corrections did not overturn the finding, they earned it.\nThe naive specification was wrong by more than the effect itself. Everything after it argues about the third decimal place.\n\n\n\n\n\n\nWhat sunab() needs from you\n\n\n\nTwo arguments and one convention.\nsunab(cohort, period) takes the cohort variable and the calendar period, and ref.p = -1 sets the baseline. The never-treated must carry a cohort value outside the range of periods; Inf is the safe choice.\nA finite sentinel such as 9999 does not error. It produces relative periods of about −10,000 for every never-treated observation, one distinct value per calendar month they appear in, and each becomes a column. This is one of three reasons the chapter runs on a reduced sample, and the next one covers all three.\n\n\n\n\n\n\n\n\nWhere this chapter’s code lives\n\n\n\n\n\nEverything above runs from 06-fix-by-estimator.qmd. Shared setup &lt;80&gt;&lt;94&gt; the data loader, the plot theme and the inline formatters &lt;80&gt;&lt;94&gt; is in R/_common.R. The panel itself is built by R/01-build.R.",
+    "crumbs": [
+      "<span class='chapter-number'>6</span>  <span class='chapter-title'>Closing it with the estimator</span>"
+    ]
+  },
+  {
+    "objectID": "07-memory.html",
+    "href": "07-memory.html",
+    "title": "7  The wall you hit at 3.7 million rows",
+    "section": "",
+    "text": "7.1 The arithmetic\nEvery chapter so far has been about which comparisons the estimator makes. This one is about whether it runs at all.\nsunab() does what chapter 6 described: it estimates an effect for every combination of cohort and relative period. To do that it builds an indicator column for each combination.\nTable 7.1: What the design matrix looks like before anything is done about it\n\n\n\n                    Quantity          Value\n                      &lt;char&gt;         &lt;char&gt;\n1:         Rows in the panel      3,695,082\n2:          Distinct cohorts             67\n3: Distinct relative periods            162\n4:       Interaction columns         10,854\n5: Cells in the dense matrix 40,106,420,028\n6:           At 8 bytes each       298.8 GB\n299 GB, on a 16 GB machine. Three orders of magnitude out, not a tight fit.\nThe dominant term is not the cohort count but 162, the number of distinct relative periods, which on an untrimmed panel runs from -92 to 69. Attack that first. Most write-ups do not mention it.",
+    "crumbs": [
+      "<span class='chapter-number'>7</span>  <span class='chapter-title'>The wall you hit at 3.7 million rows</span>"
+    ]
+  },
+  {
+    "objectID": "07-memory.html#the-arithmetic",
+    "href": "07-memory.html#the-arithmetic",
+    "title": "7  The wall you hit at 3.7 million rows",
+    "section": "",
+    "text": "A small sign that you are in the wrong regime\n\n\n\nMultiplying those two counts in R overflows a 32-bit integer and returns NA. If the size of your design matrix does not fit the type R uses for object lengths, closing a browser tab will not help.",
+    "crumbs": [
+      "<span class='chapter-number'>7</span>  <span class='chapter-title'>The wall you hit at 3.7 million rows</span>"
+    ]
+  },
+  {
+    "objectID": "07-memory.html#three-levers",
+    "href": "07-memory.html#three-levers",
+    "title": "7  The wall you hit at 3.7 million rows",
+    "section": "7.2 Three levers",
+    "text": "7.2 Three levers\n\n\n\nTable 7.2: Each reduction, and what it does to the column count\n\n\n\n                                    Step Columns\n                                  &lt;char&gt;  &lt;char&gt;\n1:                         no reductions  10,854\n2:               never-treated coded Inf  10,854\n3:        + cohorts binned to half-years   1,944\n4: + relative period trimmed to [-8, 12]     252\n                     What it costs\n                            &lt;char&gt;\n1:                        &lt;U+2014&gt;\n2:                  nothing at all\n3:      precision on cohort timing\n4: the long-run tail of the effect\n\n\n\n\nCoding the never-treated as Inf is free. With a finite sentinel such as 9999, fixest computes a relative period for every never-treated observation too, one distinct value for each of the 96 calendar months they appear in, and each becomes a column. On this panel that adds little to an already impossible number. On a panel with a narrow window it can be most of the problem.\nBinning cohorts trades precision for size. Sun and Abraham weight by cohort share, so coarser cohorts blur when accounts were treated, not whether the weighting is right. It costs precision, not consistency.\nTrimming the relative period is the big one, 162 down to 21, and it carries a real cost: you stop estimating anything about the far tail. Since chapter 2 that tail has been in an endpoint bin anyway, so here it changes little. On a question about long-run effects it would change everything.",
+    "crumbs": [
+      "<span class='chapter-number'>7</span>  <span class='chapter-title'>The wall you hit at 3.7 million rows</span>"
+    ]
+  },
+  {
+    "objectID": "07-memory.html#what-actually-happened",
+    "href": "07-memory.html#what-actually-happened",
+    "title": "7  The wall you hit at 3.7 million rows",
+    "section": "7.3 What actually happened",
+    "text": "7.3 What actually happened\nNot a clean derivation, but a log of attempts.\n\n\n\nTable 7.3: Configurations tried, in order\n\n\n\n                                            Configuration\n                                                   &lt;char&gt;\n1:                        full panel, 67 cohorts, no trim\n2:            quarterly cohorts, 25% of controls, no trim\n3:            quarterly cohorts, 25% of controls, trimmed\n4:            half-year cohorts, 10% of controls, trimmed\n5: half-year cohorts, 25% of controls, trimmed to [-6, 8]\n6:    yearly cohorts, 25% of controls, trimmed to [-6, 8]\n                                   Result\n                                   &lt;char&gt;\n1:                          out of memory\n2:                          out of memory\n3: out of memory, in the aggregation step\n4:                             +0.1202 pp\n5:                             +0.1198 pp\n6:                             +0.0977 pp\n\n\n\n\nThree failures before anything ran. The third one is instructive: the regression itself fitted, and summary(m, agg = \"att\") then rebuilt the model matrix to aggregate and died there. A model object in memory is no guarantee you can get an answer out of it.\nThe two configurations that agree, +0.120 and +0.120 pp, differ in both cohort binning and control share. The third, +0.098 pp, uses yearly cohorts and sits noticeably lower. This is the precision cost of binning showing up in the estimate, and the reason the published run uses half-years.",
+    "crumbs": [
+      "<span class='chapter-number'>7</span>  <span class='chapter-title'>The wall you hit at 3.7 million rows</span>"
+    ]
+  },
+  {
+    "objectID": "07-memory.html#the-measured-result",
+    "href": "07-memory.html#the-measured-result",
+    "title": "7  The wall you hit at 3.7 million rows",
+    "section": "7.4 The measured result",
+    "text": "7.4 The measured result\n\n\n\nTable 7.4: The configuration this repository publishes\n\n\n\n                       Quantity Without reductions As published\n                         &lt;char&gt;             &lt;char&gt;       &lt;char&gt;\n1:          Interaction columns             10,854          252\n2: Rows entering the regression          3,695,082      544,792\n3:         Peak resident memory   299 GB (implied)      5.45 GB\n4:                    Wall time        did not run   11 seconds\n5:                     Estimate           &lt;U+2014&gt;    +0.120 pp\n\n\n\n\n55 times less memory, and the answer agrees with the two independent approaches in chapters 2 and 5.\n\n\n\n\n\n\nThis is a modelling decision, not an infrastructure one\n\n\n\nFiling all of this under “engineering” and moving on would be a mistake. Every lever above changes the estimand or its precision:\n\ncohort binning changes how finely the weights are computed;\nperiod trimming changes which part of the effect is being estimated;\ncontrol sampling changes the standard errors.\n\nThese are not neutral optimisations. They belong in the write-up next to the specification: a reader reproducing the number needs them as much as the formula. The version of this analysis that fits on the machine is the analysis.",
+    "crumbs": [
+      "<span class='chapter-number'>7</span>  <span class='chapter-title'>The wall you hit at 3.7 million rows</span>"
+    ]
+  },
+  {
+    "objectID": "07-memory.html#what-a-bigger-machine-would-not-fix",
+    "href": "07-memory.html#what-a-bigger-machine-would-not-fix",
+    "title": "7  The wall you hit at 3.7 million rows",
+    "section": "7.5 What a bigger machine would not fix",
+    "text": "7.5 What a bigger machine would not fix\nMore memory buys a wider window and finer cohorts. It does not answer the question chapter 5 raised, how much weight each cohort should carry, and it does not make a cohort of 10 accounts informative.\nThe binding constraint on this estimate is not the hardware. It is that 13,819 treated accounts spread over 67 cohorts leaves some of those cohorts with almost nothing in them.\nWhether the three approaches agree closely enough to report a single number is the next chapter.\n\n\n\n\n\n\nWhere this chapter’s code lives\n\n\n\n\n\nEverything above runs from 07-memory.qmd. Shared setup &lt;80&gt;&lt;94&gt; the data loader, the plot theme and the inline formatters &lt;80&gt;&lt;94&gt; is in R/_common.R. The panel itself is built by R/01-build.R.",
+    "crumbs": [
+      "<span class='chapter-number'>7</span>  <span class='chapter-title'>The wall you hit at 3.7 million rows</span>"
+    ]
+  },
+  {
+    "objectID": "08-do-they-agree.html",
+    "href": "08-do-they-agree.html",
+    "title": "8  Do the two fixes agree?",
+    "section": "",
+    "text": "8.1 The three estimates\nThree routes have been taken to the same quantity. Chapter 2 repaired the specification and left the staggering alone. Chapter 5 removed the bad comparisons by hand. Chapter 6 let sunab() do both. This chapter puts them next to each other.\n# 1. TWFE with binned endpoints. The post-period average is a linear\n#    combination of coefficients, so its standard error comes from the vcov.\nd[, kb := fifelse(is.na(k), NA_integer_, pmax(pmin(as.integer(k), hi), lo))]\nks &lt;- setdiff(lo:hi, -1L)\nfor (kk in ks) d[, paste0(\"b\", kk - lo) := as.integer(!is.na(kb) & kb == kk)]\nbt &lt;- paste0(\"b\", ks - lo)\n\ntwfe &lt;- feols(as.formula(paste(\"dpd30 ~\", paste(bt, collapse = \" + \"),\n                               \"| SK_ID_PREV + MONTHS_BALANCE\")),\n              data = d, cluster = ~SK_ID_PREV)\n\npost &lt;- paste0(\"b\", (1:12) - lo)\nw &lt;- rep(1 / 12, 12)\ntwfe_est &lt;- 100 * sum(w * coef(twfe)[post])\ntwfe_se  &lt;- 100 * sqrt(as.numeric(t(w) %*% vcov(twfe)[post, post] %*% w))\n# 2. Sun and Abraham, on the reduced sample from chapter 7.\nd[, coh := fifelse(is.finite(cohort), ceiling(cohort / 6) * 6, Inf)]\nctrl &lt;- unique(d[treated == 0]$SK_ID_PREV)\nkeep &lt;- c(unique(d[treated == 1]$SK_ID_PREV), sample(ctrl, round(length(ctrl) * 0.10)))\ns &lt;- d[SK_ID_PREV %in% keep][is.infinite(coh) | (MONTHS_BALANCE - coh) %between% WIN]\n\nsa  &lt;- feols(dpd30 ~ sunab(coh, MONTHS_BALANCE, ref.p = -1) | SK_ID_PREV + MONTHS_BALANCE,\n             data = s, cluster = ~SK_ID_PREV)\natt &lt;- summary(sa, agg = \"att\")\nsa_est &lt;- 100 * coef(att)[[1]]; sa_se &lt;- 100 * se(att)[[1]]\nTable 8.1: The same effect, three ways\n\n\n\n                                Route  Estimate     95% interval\n                               &lt;char&gt;    &lt;char&gt;           &lt;char&gt;\n1:          2. TWFE, endpoints binned +0.074 pp [+0.027, +0.121]\n2: 5. cohort by cohort, size-weighted +0.104 pp    not available\n3:                 6. Sun and Abraham +0.120 pp [+0.051, +0.189]\n   Bad comparisons\n            &lt;char&gt;\n1:         present\n2:            none\n3:            none\nFigure 8.1: Point estimates and intervals, on one axis.",
+    "crumbs": [
+      "<span class='chapter-number'>8</span>  <span class='chapter-title'>Do the two fixes agree?</span>"
+    ]
+  },
+  {
+    "objectID": "08-do-they-agree.html#reading-the-agreement",
+    "href": "08-do-they-agree.html#reading-the-agreement",
+    "title": "8  Do the two fixes agree?",
+    "section": "8.2 Reading the agreement",
+    "text": "8.2 Reading the agreement\nThe spread across the three is 0.046 pp. The two that carry intervals overlap across most of their range: the TWFE interval runs to +0.121 and the Sun-Abraham estimate of +0.120 sits inside it.\nSo they agree on what matters: same sign, same order of magnitude, and neither interval excludes the other’s point estimate.\nThis is the ordinary outcome of doing the work carefully, and it is undramatic. The corrections between chapter 1 and here moved the estimate by 0.49 pp. The corrections among chapters 2, 5 and 6 moved it by 0.046 pp, an order of magnitude less.\n\n\n\n\n\n\nAgreement is not confirmation\n\n\n\nThree routes landing together is reassuring about the arithmetic, not independent evidence about the world.\nAll three use the same panel, the same outcome, the same event definition, and the same never-treated accounts as the comparison group. If that comparison group is wrong, meaning accounts whose limits were never raised differ from treated accounts in ways that move over time, every route is wrong together and the agreement tells you nothing.\nTheir common assumption is the last chapter.",
+    "crumbs": [
+      "<span class='chapter-number'>8</span>  <span class='chapter-title'>Do the two fixes agree?</span>"
+    ]
+  },
+  {
+    "objectID": "08-do-they-agree.html#which-one-to-report",
+    "href": "08-do-they-agree.html#which-one-to-report",
+    "title": "8  Do the two fixes agree?",
+    "section": "8.3 Which one to report",
+    "text": "8.3 Which one to report\nsunab(), at +0.120 pp.\nThree reasons, in order of weight. Being the largest or the newest is not among them.\nIt answers the weighting question explicitly. Chapter 5 showed the same cohort estimates producing +0.104 pp weighted by size and -0.118 pp unweighted, a sign flip that comes purely from a choice made after the estimation. Sun and Abraham make that choice part of the estimator, with an argument behind it.\nIt comes with a standard error that knows what it did. The 46 cohort estimates in chapter 5 can be averaged, but their intervals cannot: they share a control pool, so they are correlated in a way that a naive combination ignores. There is no honest interval on that +0.104 without more work than the estimate is worth.\nIt leaves no forbidden comparison in the average. The binned TWFE in chapter 2 still contains them. Chapter 4 put a quarter of the weight on that block in a simulation with two cohorts, and this panel has 67.\nThe binned TWFE is better for the shape. It uses the full panel and every cohort, so its profile shows how the effect develops; the Sun-Abraham number summarises how large it is. Reporting the profile from one and the aggregate from the other is defensible as long as you say so.\n\n\n\n\n\n\nWhere this chapter’s code lives\n\n\n\n\n\nEverything above runs from 08-do-they-agree.qmd. Shared setup &lt;80&gt;&lt;94&gt; the data loader, the plot theme and the inline formatters &lt;80&gt;&lt;94&gt; is in R/_common.R. The panel itself is built by R/01-build.R.",
+    "crumbs": [
+      "<span class='chapter-number'>8</span>  <span class='chapter-title'>Do the two fixes agree?</span>"
+    ]
+  },
+  {
+    "objectID": "09-what-it-does-not-settle.html",
+    "href": "09-what-it-does-not-settle.html",
+    "title": "9  What this does not settle",
+    "section": "",
+    "text": "9.1 The pre-period already says otherwise\nEverything in this repository has been about which comparisons the estimator makes. All of it rests on one thing that was never tested: that accounts whose limits were never raised are a fair stand-in for accounts whose limits were.\nChapter 2 found the run-up to the increase is not flat.\nFigure 9.1: The eight months before the increase, from the full-panel specification.\n+0.124 pp eight months out, decaying to nothing by the baseline, with two of those coefficients significant. The lender is not picking accounts at random. It picks ones that have recently improved, and the estimator cannot tell that trajectory apart from the effect of the increase.\nEvery route in chapter 8 inherits this. They differ in how they weight comparisons; they agree in trusting the same control group.",
+    "crumbs": [
+      "<span class='chapter-number'>9</span>  <span class='chapter-title'>What this does not settle</span>"
+    ]
+  },
+  {
+    "objectID": "09-what-it-does-not-settle.html#what-would-help",
+    "href": "09-what-it-does-not-settle.html#what-would-help",
+    "title": "9  What this does not settle",
+    "section": "9.2 What would help",
+    "text": "9.2 What would help\nBounding it rather than assuming it away. Rambachan and Roth’s approach asks how large a violation of parallel trends the result survives, giving a sensitivity statement instead of a pass or fail on the pre-period. It is the next tool to reach for, and it is not in this repository.\nA cleaner event. The increases are the lender’s decision throughout. No panel method fixes that; only random assignment does.",
+    "crumbs": [
+      "<span class='chapter-number'>9</span>  <span class='chapter-title'>What this does not settle</span>"
+    ]
+  },
+  {
+    "objectID": "09-what-it-does-not-settle.html#and-what-the-number-is",
+    "href": "09-what-it-does-not-settle.html#and-what-the-number-is",
+    "title": "9  What this does not settle",
+    "section": "9.3 And what the number is",
+    "text": "9.3 And what the number is\nAn effect on the treated: 13,819 accounts that actually received an increase, over the months this panel covers. Not an answer about raising limits across a book, and not a claim that would transfer to a different lender or a different product.\nThe result here is +0.120 pp. Stated in full: among accounts this lender chose to reward, in the year after the increase, arrears rose by about a tenth of a percentage point, provided the accounts it did not reward were on the same path. The last clause is still doing most of the work.\n\n\n\n\n\n\nWhere this chapter’s code lives\n\n\n\n\n\nEverything above runs from 09-what-it-does-not-settle.qmd. Shared setup &lt;80&gt;&lt;94&gt; the data loader, the plot theme and the inline formatters &lt;80&gt;&lt;94&gt; is in R/_common.R. The panel itself is built by R/01-build.R.",
+    "crumbs": [
+      "<span class='chapter-number'>9</span>  <span class='chapter-title'>What this does not settle</span>"
+    ]
+  }
+]

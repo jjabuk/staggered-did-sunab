@@ -1,0 +1,54 @@
+project:
+  type: book
+  # GitHub Pages serves this folder directly from the branch — no Actions, no
+  # build step. Whatever is committed here is what the site shows.
+  output-dir: docs
+  # `quarto render` wipes the output directory, so anything that has to survive
+  # in docs/ must be declared here. .nojekyll tells GitHub Pages to serve the
+  # files as they are instead of running them through Jekyll first.
+  resources:
+    - .nojekyll
+
+execute:
+  # freeze: auto re-runs a chunk only when its source changes. Rendering happens
+  # locally, where the data is, so there is no reason to freeze harder than that.
+  # _freeze/ is a local cache and is not committed.
+  freeze: auto
+  echo: false
+  warning: false
+  message: false
+
+book:
+  title: "When did the limit go up, and does it matter?"
+  subtitle: "Staggered difference-in-differences on 3.7 million account-months of card data"
+  description: >
+    Accounts get their credit limit raised in different months, and a two-way fixed effects
+    event study quietly compares some of them against each other. Nine short chapters on what
+    goes wrong, how to see it, and what Sun and Abraham do about it.
+  search: false
+  page-navigation: true
+  chapters:
+    - index.qmd
+    - 01-first-attempt.qmd
+    - 02-reference-category.qmd
+    - 03-cohorts.qmd
+    - 04-forbidden-comparison.qmd
+    - 05-fix-by-construction.qmd
+    - 06-fix-by-estimator.qmd
+    - 07-memory.qmd
+    - 08-do-they-agree.qmd
+    - 09-what-it-does-not-settle.qmd
+
+# The default graphics device drops UTF-8 punctuation (em-dashes come out as
+# <U+2014> inside plots). ragg renders it correctly.
+knitr:
+  opts_chunk:
+    dev: "ragg_png"
+
+format:
+  html:
+    theme: cosmo
+    toc: true
+    toc-depth: 2
+    fig-width: 8.5
+    fig-height: 4.4
